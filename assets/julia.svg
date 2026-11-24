@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RedLine JULIA Emblem (Legal Pad Light)">
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="#FDFBF3" stroke="#B45309" stroke-width="6"/>
+  <rect x="22" y="22" width="212" height="212" rx="42" fill="#F5EEDB" stroke="#D6CCB4" stroke-width="2"/>
+  <g stroke="#E4DAC1" stroke-width="1.2" opacity="0.85">
+    <line x1="38" y1="68" x2="218" y2="68"/>
+    <line x1="38" y1="104" x2="218" y2="104"/>
+    <line x1="38" y1="140" x2="218" y2="140"/>
+    <line x1="38" y1="176" x2="218" y2="176"/>
+  </g>
+  <line x1="56" y1="34" x2="56" y2="222" stroke="#DC2626" stroke-width="1.6" opacity="0.5"/>
+  <line x1="62" y1="34" x2="62" y2="222" stroke="#DC2626" stroke-width="1" opacity="0.35"/>
+
+  <!-- Crew ✦ Spark Crown -->
+  <path d="M128,36 L134,52 L150,58 L134,64 L128,80 L122,64 L106,58 L122,52 Z" fill="#B91C1C"/>
+  <circle cx="128" cy="58" r="3.8" fill="#D97706"/>
+
+  <!-- Scales + Monogram -->
+  <g transform="translate(128, 128)">
+    <line x1="0" y1="-34" x2="0" y2="28" stroke="#1C1917" stroke-width="5.5" stroke-linecap="round"/>
+    <line x1="-30" y1="28" x2="30" y2="28" stroke="#1C1917" stroke-width="5.5" stroke-linecap="round"/>
+    <line x1="-54" y1="-22" x2="54" y2="-22" stroke="#B91C1C" stroke-width="5" stroke-linecap="round"/>
+    <path d="M-54,-22 L-68,6 L-40,6 Z" fill="none" stroke="#57534E" stroke-width="2.6" stroke-linejoin="round"/>
+    <line x1="-72" y1="6" x2="-36" y2="6" stroke="#1C1917" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M54,-22 L40,6 L68,6 Z" fill="none" stroke="#57534E" stroke-width="2.6" stroke-linejoin="round"/>
+    <line x1="36" y1="6" x2="72" y2="6" stroke="#1C1917" stroke-width="4.5" stroke-linecap="round"/>
+    <polyline points="-22,6 -4,24 34,-18" fill="none" stroke="#B91C1C" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="-56" y1="42" x2="56" y2="42" stroke="#B91C1C" stroke-width="5.5" stroke-linecap="round"/>
+  </g>
+
+  <text x="128" y="206" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="22" font-weight="700" letter-spacing="3" fill="#1C1917">JULIA</text>
+  <text x="128" y="224" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2" fill="#B45309">JURIS JULES · C✦</text>
+</svg>

@@ -4,7 +4,7 @@
 
 Sequential order: Phase 6 of 6 (final build & verification phase).
 
-- [ ] Create zero-dependency brand asset generator `scripts/build-assets.mjs`, run it to vendor all visual `assets/` + `favicon.ico`, and wire light/dark header visuals into `README.md`:
+- [x] Create zero-dependency brand asset generator `scripts/build-assets.mjs`, run it to vendor all visual `assets/` + `favicon.ico`, and wire light/dark header visuals into `README.md`:
   - `scripts/build-assets.mjs`: Pure Node.js (`node:fs`, `node:path`, `node:zlib` — zero external npm or Python dependencies) generating clean, high-contrast **Dual Adaptive** brand assets harmonized with Crew's Didot `C✦` / `Crew✦` mark in **Legal Pad Light** (`#FDFBF3` warm legal-pad ivory, `#B91C1C` crimson redline ink, `#1C1917` walnut charcoal, `#B45309` brass seal) and **Chambers Dark** (`#141210` deep mahogany obsidian, `#EF4444` redline crimson, `#F5F0E6` parchment, `#D97706` antique gold) for **both alter-egos (`julian` & `julia`)**:
     - Root: `favicon.ico` (multi-res 16/32/48 ICO)
     - Logos: `assets/logo.svg`, `assets/logo.png`, `assets/logo-dark.svg`, `assets/logo-dark.png`
@@ -14,6 +14,7 @@ Sequential order: Phase 6 of 6 (final build & verification phase).
     - Icons: `assets/icons/favicon-16x16.png`, `assets/icons/favicon-32x32.png`, `assets/icons/favicon-48x48.png`, `assets/icons/apple-touch-icon.png`, `assets/icons/icon-192.png`, `assets/icons/icon-512.png`, `assets/icons/icon-1024.png`, `assets/icons/redline.icns`
   - Run `node scripts/build-assets.mjs` and verify every generated SVG, PNG (valid PNG magic header `\x89PNG`), ICO, and ICNS file is non-empty.
   - Update the top of `README.md` to embed a GitHub-adaptive `<picture>` logo (`assets/logo-dark.svg` for `prefers-color-scheme: dark`, `assets/logo.svg` default) cleanly above the title while keeping the verbatim shared pitch intact.
+  - *Completed:* Created pure-Node zero-dependency `scripts/build-assets.mjs` (`node:fs`, `node:path`, `node:url`, `node:zlib`), generated and verified all 37 Dual Adaptive Legal Pad Light & Chambers Dark brand assets for Julian & Julia (`favicon.ico`, logos, emblems, badges, seals, PNG icon sizes, and `redline.icns` with valid PNG/ICO/ICNS headers), and wired the GitHub-adaptive `<picture>` header logo into `README.md`.
 
 - [ ] Create hermetic cross-platform 8-harness installer `scripts/install-all.js` (chmod `+x`):
   - Auto-discovers installed local harnesses across macOS, Linux, and Windows (`Claude Code`, `OpenAI Codex`, `GitHub Copilot CLI`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`) without hardcoding user paths.

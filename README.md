@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img src="assets/logo.svg" alt="RedLine — Juris Jules (Julian ↔ Julia)" width="680">
+  </picture>
+</p>
+
 <h1 align="center">RedLine — Juris Jules (Julian ↔ Julia)</h1>
 
 <p align="center">
