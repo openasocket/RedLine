@@ -27,13 +27,14 @@ Locked Persona Identity & Canonical Interop Contract (`CREW_PROTOCOL.md` & `Crew
   - `gemini-extension.json`: `{ "name": "redline", "version": "0.1.0", "description": "<SHARED_PITCH>", "contextFileName": "AGENTS.md" }`.
   - *Completed:* Created `package.json`, `plugin.json` (no `hooks` key), `skills/plugin.json` (no `hooks` key), and `gemini-extension.json` with verbatim shared pitch and Node `>=18` scripts/bin wiring.
 
-- [ ] Create Claude Code, OpenAI Codex, GitHub Copilot CLI, and Grok CLI plugin manifests using the exact shared pitch verbatim:
+- [x] Create Claude Code, OpenAI Codex, GitHub Copilot CLI, and Grok CLI plugin manifests using the exact shared pitch verbatim:
   - `.claude-plugin/plugin.json`: `name: "redline"`, `version: "0.1.0"`, `description: "<SHARED_PITCH>"`, `author: { "name": "redline contributors" }`, `keywords: ["legal-readiness", "privacy-parity", "oss-license", "gdpr", "ccpa", "platform-policy", "crew-universe", "vibes"]`, `hooks: ["./hooks/claude-hooks.json"]`.
   - `.claude-plugin/marketplace.json`: Claude marketplace schema (`$schema: "https://anthropic.com/claude-code/marketplace.schema.json"`, `name: "redline"`, `description: "<SHARED_PITCH>"`, `owner: { "name": "redline contributors" }`, `plugins: [{ "name": "redline", "description": "<SHARED_PITCH>", "source": "./", "category": "productivity" }]`).
   - `.codex-plugin/plugin.json`: `name: "redline"`, `version: "0.1.0"`, `description: "<SHARED_PITCH>"`, `skills: "./skills/"`, `hooks: "./hooks/claude-hooks.json"`.
   - `.github/plugin/plugin.json`: `name: "redline"`, `version: "0.1.0"`, `description: "<SHARED_PITCH>"`, `skills: "skills/"` (must NOT contain a `hooks` key).
   - `.github/copilot-instructions.md`: concise Copilot adapter referencing `AGENTS.md`, the 3 Gates (`Policy-Matches-Code · License-Clean · Regulatory-Ready`), `.redline.json`, `$CREW_CONFIG_DIR` 3-Tier Memory, `[REDLINE-REVIEW]`/`[CREW-PUSHBACK]`/`[CREW-SYNC]`, all 6 skills in `skills/`, and the pre-flight risk readiness (not formal legal counsel) invariant.
   - `.grok-plugin/marketplace.json`: `name: "redline"`, `plugins: [{ "name": "redline", "description": "<SHARED_PITCH>", "source": "./skills", "category": "productivity" }]`.
+  - *Completed:* Created `.claude-plugin/{plugin.json,marketplace.json}`, `.codex-plugin/plugin.json`, `.github/plugin/plugin.json` (no `hooks` key), `.github/copilot-instructions.md`, and `.grok-plugin/marketplace.json` with verbatim shared pitch and strict harness constraints.
 
 - [ ] Create OpenCode/Kilo Code and Pi/Oh My Pi ESM adapters plus repo-safe Universe & initial store manifests:
   - `.opencode/plugins/redline.mjs`: ESM adapter implementing both `setup(hostCtx)` and `server()` (`config` + `experimental.chat.system.transform`) matching Founding 5 pattern, loading bundled `skills/*/SKILL.md` cleanly with zero external dependencies, registering `/redline` & `/jules` commands, and assembling ensemble-aware compact context (`formatEnsembleRules` + `formatLedgerContext <= 800` tok + `selectRelevantMemories`, safely falling back if `hooks/` are not yet built during Phase 1).

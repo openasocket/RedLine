@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "redline",
+  "description": "Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.",
+  "owner": {
+    "name": "redline contributors"
+  },
+  "plugins": [
+    {
+      "name": "redline",
+      "description": "Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}
