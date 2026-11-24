@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "redline",
+  "handle": "RedLine",
+  "version": "0.1.0",
+  "kind": "universal",
+  "squad": "ops",
+  "pipelinePriority": 110,
+  "storeFile": ".redline.json",
+  "wireEnvelope": "[REDLINE-REVIEW]",
+  "alterEgos": [
+    { "id": "julian", "name": "Juris Julian" },
+    { "id": "julia", "name": "Juris Julia" }
+  ],
+  "themePosture": "dual-adaptive",
+  "gates": [
+    "Policy-Matches-Code",
+    "License-Clean",
+    "Regulatory-Ready"
+  ],
+  "pushbackDomain": "Privacy/ToS drift from code behavior, copyleft/unapproved OSS licenses, GDPR/CCPA/App Store/Stripe policy violations",
+  "skills": [
+    "redline",
+    "redline-policy",
+    "redline-license",
+    "redline-regulatory",
+    "redline-review",
+    "redline-memory"
+  ],
+  "memoryNamespace": "memory/agents/redline",
+  "enclaveAware": true,
+  "installerScript": "scripts/install-all.js"
+}

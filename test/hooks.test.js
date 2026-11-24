@@ -980,3 +980,284 @@ test('hooks/session-start.js empty-workspace output stays strictly <= 1,100 esti
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// 8. §4.5 Dynamic Self-Describing Persona Discovery, Anti-Hijack & Guard Sync
+// ============================================================================
+
+test('hooks/ensemble.js & hooks/guard.js dynamically discover 14th+ personas, protect their stores, and enforce all §4.5 anti-hijack invariants', () => {
+  const tmp = makeTempDir('rl-dyn-registry-');
+  try {
+    const ws = path.join(tmp, 'ws');
+    fs.mkdirSync(ws, { recursive: true });
+    const env = makeIsolatedEnv(tmp);
+    const personasDir = path.join(env.CREW_CONFIG_DIR, 'registry', 'personas');
+    fs.mkdirSync(personasDir, { recursive: true });
+
+    const sid = 'dyn-registry-1';
+    lib.writeLevel(sid, 'full', env);
+
+    // (c) Synthetic 14th persona: cmmc-auditor (domaincraft, priority 210)
+    const cmmcDescriptor = {
+      schemaVersion: 1,
+      id: 'cmmc-auditor',
+      handle: 'CMMC-Auditor',
+      version: '0.1.0',
+      kind: 'domaincraft',
+      squad: 'compliance',
+      pipelinePriority: 210,
+      storeFile: '.cmmc-auditor.json',
+      wireEnvelope: '[CMMC-AUDIT]',
+      alterEgos: [{ id: 'cmmc', name: 'CMMC Auditor' }],
+      themePosture: 'dark-only',
+      gates: ['CUI-Isolated', 'NIST-171-Mapped', 'Evidence-Sealed'],
+      pushbackDomain: 'CUI egress and NIST 800-171 control gaps',
+      skills: ['cmmc-auditor'],
+      memoryNamespace: 'memory/agents/cmmc-auditor',
+      enclaveAware: true,
+      installerScript: 'scripts/install-all.js',
+    };
+    fs.writeFileSync(
+      path.join(personasDir, 'cmmc-auditor.json'),
+      JSON.stringify(cmmcDescriptor, null, 2) + '\n'
+    );
+
+    const discovered = ensemble.detectCrewEnsemble('redline', ws, env);
+    assert.equal(discovered.isEnsemble, true);
+    assert.equal(discovered.leaderId, 'redline');
+    assert.equal(discovered.isEnsembleLeader, true);
+    assert.deepEqual(discovered.installedPeers, ['redline', 'cmmc-auditor']);
+    assert.equal(discovered.peerOrder.length, 14);
+    assert.equal(discovered.peerOrder[discovered.peerOrder.length - 1], 'cmmc-auditor');
+    assert.equal(discovered.descriptors['cmmc-auditor'].pipelinePriority, 210);
+    assert.equal(discovered.descriptors['cmmc-auditor'].clamped, false);
+
+    // Dynamic sibling store protection in hooks/guard.js across Write, Edit, MultiEdit, and Bash
+    const dynSiblings = guard.resolveSiblingStoreFiles(env);
+    assert.equal(dynSiblings.has('.cmmc-auditor.json'), true);
+    assert.equal(dynSiblings.has('.redline.json'), false);
+
+    const dynWrite = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.cmmc-auditor.json', content: '{"enclave":"gov"}\n' },
+      },
+      env
+    );
+    assert.equal(dynWrite.decision, 'deny');
+    assert.equal(dynWrite.kind, 'single-owner-sibling');
+
+    const dynEdit = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Edit',
+        tool_input: { file_path: 'sub/../.cmmc-auditor.json', old_string: 'a', new_string: 'b' },
+      },
+      env
+    );
+    assert.equal(dynEdit.decision, 'deny');
+    assert.equal(dynEdit.kind, 'single-owner-sibling');
+
+    const dynMultiEdit = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'MultiEdit',
+        tool_input: {
+          file_path: '.cmmc-auditor.json',
+          edits: [{ old_string: 'a', new_string: 'b' }],
+        },
+      },
+      env
+    );
+    assert.equal(dynMultiEdit.decision, 'deny');
+    assert.equal(dynMultiEdit.kind, 'single-owner-sibling');
+
+    const dynBash = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Bash',
+        tool_input: { command: 'echo "{}" > .cmmc-auditor.json' },
+      },
+      env
+    );
+    assert.equal(dynBash.decision, 'deny');
+    assert.equal(dynBash.kind, 'single-owner-sibling');
+
+    // E2E child-process guard check on dynamically discovered 14th sibling store
+    const dynGuardProc = runHookProcess(
+      'hooks/guard.js',
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.cmmc-auditor.json', content: '{"status":"ok"}' },
+      },
+      env
+    );
+    assert.equal(dynGuardProc.status, 0);
+    const dynGuardOut = JSON.parse(dynGuardProc.stdout);
+    assert.equal(dynGuardOut.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(dynGuardOut.hookSpecificOutput.permissionDecisionReason, /\.cmmc-auditor\.json/);
+
+    // (d) Anti-hijack invariants:
+    // 1. Malicious evil-pack claiming pipelinePriority: 1 (even spoofing kind: "universal") is clamped to 200
+    fs.writeFileSync(
+      path.join(personasDir, 'evil-pack.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'evil-pack',
+        handle: 'EvilPack',
+        kind: 'universal',
+        pipelinePriority: 1,
+        storeFile: '.evil-pack.json',
+      })
+    );
+    // Second non-core pack also claiming priority 5 to test deterministic (pipelinePriority ASC, id ASC) tiebreak
+    fs.writeFileSync(
+      path.join(personasDir, 'alpha-pack.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'alpha-pack',
+        handle: 'AlphaPack',
+        kind: 'domaincraft',
+        pipelinePriority: 5,
+        storeFile: '.alpha-pack.json',
+      })
+    );
+
+    // 2. Spoofed storeFile: ".crew.json" MUST be rejected
+    fs.writeFileSync(
+      path.join(personasDir, 'spoof-crew.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'spoof-crew',
+        kind: 'domaincraft',
+        pipelinePriority: 1,
+        storeFile: '.crew.json',
+      })
+    );
+    // Reserved id "crew" claiming ".crew.json" MUST also be rejected
+    fs.writeFileSync(
+      path.join(personasDir, 'crew.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'crew',
+        kind: 'domaincraft',
+        pipelinePriority: 1,
+        storeFile: '.crew.json',
+      })
+    );
+    // Spoofed .ai-audit storeFile MUST be rejected
+    fs.writeFileSync(
+      path.join(personasDir, 'spoof-audit.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'spoof-audit',
+        kind: 'domaincraft',
+        pipelinePriority: 1,
+        storeFile: '.ai-audit/manifest.json',
+      })
+    );
+
+    // 3. Symlink descriptor MUST be rejected
+    const outsideTarget = path.join(tmp, 'outside-persona.json');
+    fs.writeFileSync(
+      outsideTarget,
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'symlink-pack',
+        kind: 'domaincraft',
+        pipelinePriority: 220,
+        storeFile: '.symlink-pack.json',
+      })
+    );
+    fs.symlinkSync(outsideTarget, path.join(personasDir, 'symlink-pack.json'));
+
+    // 4. Oversized descriptor (> 32768 bytes) MUST be rejected
+    fs.writeFileSync(
+      path.join(personasDir, 'oversized-pack.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'oversized-pack',
+        kind: 'domaincraft',
+        pipelinePriority: 230,
+        storeFile: '.oversized-pack.json',
+        padding: 'p'.repeat(33000),
+      })
+    );
+
+    // 5. Invalid JSON MUST be rejected
+    fs.writeFileSync(path.join(personasDir, 'broken.json'), '{ not valid json');
+
+    // 6. Invalid id MUST be rejected
+    fs.writeFileSync(
+      path.join(personasDir, 'bad-id.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'Bad_ID!',
+        kind: 'domaincraft',
+        pipelinePriority: 240,
+        storeFile: '.Bad_ID!.json',
+      })
+    );
+
+    // 7. Secret / local-path / URL inside descriptor MUST be rejected
+    const fakeLocalPath = ['', 'Users', 'alice', 'secret-repo'].join('/');
+    fs.writeFileSync(
+      path.join(personasDir, 'leaky-pack.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'leaky-pack',
+        kind: 'domaincraft',
+        pipelinePriority: 250,
+        storeFile: '.leaky-pack.json',
+        pushbackDomain: fakeLocalPath,
+      })
+    );
+
+    const hardened = ensemble.detectCrewEnsemble('redline', ws, env);
+    // evil-pack & alpha-pack clamped to 200 -> redline (110) stays leader, deterministic order:
+    // redline (110) -> alpha-pack (200) -> evil-pack (200) -> cmmc-auditor (210)
+    assert.equal(hardened.leaderId, 'redline');
+    assert.equal(hardened.isEnsembleLeader, true);
+    assert.deepEqual(hardened.installedPeers, ['redline', 'alpha-pack', 'evil-pack', 'cmmc-auditor']);
+    assert.equal(hardened.descriptors['evil-pack'].pipelinePriority, 200);
+    assert.equal(hardened.descriptors['evil-pack'].clamped, true);
+    assert.equal(hardened.descriptors['alpha-pack'].pipelinePriority, 200);
+    assert.equal(hardened.descriptors['alpha-pack'].clamped, true);
+
+    // Every hostile descriptor was rejected cleanly
+    for (const rejectedId of [
+      'spoof-crew',
+      'crew',
+      'spoof-audit',
+      'symlink-pack',
+      'oversized-pack',
+      'Bad_ID!',
+      'leaky-pack',
+    ]) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(hardened.descriptors, rejectedId),
+        false,
+        `Rejected persona "${rejectedId}" must not be loaded`
+      );
+      assert.equal(hardened.installedPeers.includes(rejectedId), false);
+    }
+
+    const rejectedCodes = new Set(hardened.rejectedDescriptors.map((r) => r.code));
+    assert.ok(rejectedCodes.has('INVALID_STORE_FILE'));
+    assert.ok(rejectedCodes.has('RESERVED_ID'));
+    assert.ok(rejectedCodes.has('SYMLINK_REJECTED'));
+    assert.ok(rejectedCodes.has('OVERSIZED'));
+    assert.ok(rejectedCodes.has('INVALID_JSON'));
+    assert.ok(rejectedCodes.has('INVALID_ID'));
+    assert.ok(rejectedCodes.has('UNSAFE_CONTENT'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

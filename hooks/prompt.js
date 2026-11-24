@@ -371,9 +371,12 @@ function handleSubcommand(parsed, cwd = process.cwd(), sessionId = '', env = pro
 
   if (parsed.type === 'crew') {
     const ensemble = detectCrewEnsemble('redline', cwd, env);
-    const summaries = readCrewPeerSummaries(cwd);
+    const summaries = readCrewPeerSummaries(cwd, env);
+    const orderList = Array.isArray(ensemble.peerOrder) && ensemble.peerOrder.length > 0
+      ? ensemble.peerOrder
+      : CREW_PIPELINE_ORDER;
     const lines = [
-      `13-Persona Crew Universe (canonical order: ${CREW_PIPELINE_ORDER.join(' -> ')})`,
+      `Crew Universe (${orderList.length} registered personas; order: ${orderList.join(' -> ')})`,
       `Mode: ${ensemble.isEnsemble ? 'Ensemble' : 'Solo'} | Leader: ${ensemble.leaderId} | Active Peers (${ensemble.installedPeers.length}): ${ensemble.installedPeers.join(', ')}`,
     ];
     if (summaries.length > 0) {

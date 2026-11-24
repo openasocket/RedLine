@@ -16,7 +16,7 @@ const {
   defaultPersona,
   atomicWriteFileSync,
 } = require('./lib');
-const { CREW_PIPELINE_ORDER, CREW_STORE_FILES } = require('./ensemble');
+const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, loadRegisteredPersonas } = require('./ensemble');
 
 const REDLINE_FILE = '.redline.json';
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
@@ -847,13 +847,14 @@ function summarizePeerStore(id, data) {
   }
 }
 
-// Reads all 12 sibling .<peer>.json stores (read-only) in canonical CREW_PIPELINE_ORDER.
-function readCrewPeerSummaries(root = process.cwd()) {
+// Reads all sibling .<peer>.json stores (12 core + dynamically registered) in deterministic (pipelinePriority, id) order.
+function readCrewPeerSummaries(root = process.cwd(), env = process.env) {
   const absRoot = path.resolve(root);
   const summaries = [];
-  for (const id of CREW_PIPELINE_ORDER) {
-    if (id === 'redline') continue;
-    const file = CREW_STORE_FILES[id];
+  const { personas } = loadRegisteredPersonas(env);
+  for (const persona of personas) {
+    const { id, storeFile: file } = persona;
+    if (id === 'redline' || !file) continue;
     const fp = path.join(absRoot, file);
     if (!fs.existsSync(fp)) continue;
     try {
@@ -940,7 +941,7 @@ function formatLedgerContext(root = process.cwd(), env = process.env, opts = {})
   const includeCrew =
     opts.includeCrew !== undefined ? Boolean(opts.includeCrew) : opts.includeCrewPeers !== false;
   if (includeCrew) {
-    const peers = readCrewPeerSummaries(root);
+    const peers = readCrewPeerSummaries(root, env);
     if (peers.length > 0) {
       const peerLine = peers.map((p) => `${p.id}:${p.summary}`).join(' | ');
       lines.push(`Crew Peers [active] ${peerLine}`);

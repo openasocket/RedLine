@@ -19,7 +19,7 @@ const {
   recordGuardBlock,
   emitDeny,
 } = require('./lib');
-const { CREW_STORE_FILES } = require('./ensemble');
+const { CREW_STORE_FILES, getSiblingStoreFiles } = require('./ensemble');
 const {
   REDLINE_FILE,
   RAINMAKER_INBOX_FILE,
@@ -42,6 +42,10 @@ const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const SIBLING_STORE_FILES = new Set(
   Object.values(CREW_STORE_FILES).filter((name) => name !== REDLINE_FILE)
 );
+
+function resolveSiblingStoreFiles(env = process.env) {
+  return getSiblingStoreFiles('redline', env);
+}
 
 const IMMUTABLE_AUDIT_ENTRIES = [
   'manifest.json',
@@ -662,6 +666,7 @@ function evaluateGuard(input = {}, env = process.env) {
 
   const role = String(env.REDLINE_ROLE || '').trim().toLowerCase();
   const activePersona = String(env.CREW_ACTIVE_PERSONA || '').trim().toLowerCase();
+  const siblingStoreFiles = resolveSiblingStoreFiles(env);
 
   // --- BASH TOOL EVALUATION ---
   if (toolName === 'Bash') {
@@ -690,7 +695,7 @@ function evaluateGuard(input = {}, env = process.env) {
           };
         }
       }
-      if (SIBLING_STORE_FILES.has(base)) {
+      if (siblingStoreFiles.has(base)) {
         return {
           decision: 'deny',
           kind: 'single-owner-sibling',
@@ -869,8 +874,8 @@ function evaluateGuard(input = {}, env = process.env) {
     }
   }
 
-  // 4. Unconditional single-owner isolation on all 12 sibling .<peer>.json stores & .rainmaker-inbox.jsonl protection
-  if (SIBLING_STORE_FILES.has(target.basename)) {
+  // 4. Unconditional single-owner isolation on ALL sibling .<peer>.json stores (12 core + dynamically registered) & .rainmaker-inbox.jsonl protection
+  if (siblingStoreFiles.has(target.basename)) {
     return {
       decision: 'deny',
       kind: 'single-owner-sibling',
@@ -997,6 +1002,7 @@ if (require.main === module) {
 
 module.exports = {
   SIBLING_STORE_FILES,
+  resolveSiblingStoreFiles,
   normalizePosixPath,
   classifyProtectedImmutableTarget,
   classifyCrewMemoryTarget,
