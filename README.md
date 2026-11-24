@@ -128,9 +128,9 @@ Configure continuous pre-flight sweeps in **`.crew/sparks.yaml`** via `crew spar
 
 ---
 
-## 8-Harness Installation (Planned via Build Playbook)
+## 8-Harness Installation
 
-Once the build playbook completes, `RedLine` installs across all **8 AI coding harnesses** via a single hermetic, zero-dependency installer or harness-native CLI:
+`RedLine` installs across all **8 AI coding harnesses** via a single hermetic, zero-dependency installer or harness-native CLI:
 
 ```bash
 # Universal 1-command cross-platform installer (auto-discovers all 8 harnesses; supports --dry-run, --json, --no-pull)
