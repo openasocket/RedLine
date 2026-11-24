@@ -1,5 +1,5 @@
 # Crew Spark (✦) Starter Automation Template for RedLine (Juris Jules — Julian <-> Julia)
-# Primary path: .crew/sparks.yaml (managed via `crew spark`).
+# Primary path: .crew/sparks.yaml (copy from .crew/sparks.example.yaml; managed via `crew spark`).
 # Compatibility: .maestro/cue.yaml is supported as a read-only fallback via resolveSparkConfigPath().
 # Framing: Pre-flight compliance, license, privacy-parity, and platform-policy risk readiness only
 # (never formal legal counsel, attorney-client advice, or regulatory certification).

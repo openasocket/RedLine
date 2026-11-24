@@ -25,6 +25,8 @@ const {
   RAINMAKER_INBOX_FILE,
   REQUIRED_FRAMING,
   REGULATED_TIERS,
+  unescapeJsonText,
+  extractBase64DecodedStrings,
   findSensitiveMatch,
   checkRedlineJson,
   checkCrewStoreJson,
@@ -57,7 +59,7 @@ const IMMUTABLE_AUDIT_ENTRIES = [
 const SECRET_PATTERNS = [
   { label: 'private key block', regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/ },
   { label: 'AWS access key', regex: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
-  { label: 'GitHub token', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
+  { label: 'GitHub token', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
   { label: 'Slack token', regex: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/ },
   { label: 'Stripe live key', regex: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/ },
   { label: 'Google API key', regex: /\bAIza[0-9A-Za-z_-]{35,}\b/ },
@@ -304,6 +306,23 @@ function detectSecret(text, paranoid = false) {
   for (const pat of SECRET_PATTERNS) {
     if (pat.regex.test(s)) {
       return { kind: 'hardcoded-secret', label: pat.label };
+    }
+  }
+  const unescaped = unescapeJsonText(s);
+  if (unescaped !== s) {
+    for (const pat of SECRET_PATTERNS) {
+      if (pat.regex.test(unescaped)) {
+        return { kind: 'hardcoded-secret', label: `${pat.label} (escaped)` };
+      }
+    }
+  }
+  for (const source of unescaped !== s ? [s, unescaped] : [s]) {
+    for (const decoded of extractBase64DecodedStrings(source)) {
+      for (const pat of SECRET_PATTERNS) {
+        if (pat.regex.test(decoded)) {
+          return { kind: 'hardcoded-secret', label: `Base64-encoded ${pat.label}` };
+        }
+      }
     }
   }
   if (paranoid) {
@@ -671,11 +690,11 @@ function evaluateGuard(input = {}, env = process.env) {
           };
         }
       }
-      if (SIBLING_STORE_FILES.has(base) && activePersona === 'redline') {
+      if (SIBLING_STORE_FILES.has(base)) {
         return {
           decision: 'deny',
           kind: 'single-owner-sibling',
-          reason: `Single-owner isolation: RedLine (CREW_ACTIVE_PERSONA=redline) cannot mutate sibling Crew store ${base}. Deposit escalations into .rainmaker-inbox.jsonl instead.`,
+          reason: `Single-owner isolation: RedLine cannot directly mutate sibling Crew store ${base}. Route proposals and compliance blockers via .rainmaker-inbox.jsonl instead.`,
         };
       }
       const memTarget = classifyCrewMemoryTarget(target, cwd, env);
@@ -850,35 +869,13 @@ function evaluateGuard(input = {}, env = process.env) {
     }
   }
 
-  // 4. All 12 sibling .<peer>.json stores & .rainmaker-inbox.jsonl protection
+  // 4. Unconditional single-owner isolation on all 12 sibling .<peer>.json stores & .rainmaker-inbox.jsonl protection
   if (SIBLING_STORE_FILES.has(target.basename)) {
-    if (activePersona === 'redline') {
-      return {
-        decision: 'deny',
-        kind: 'single-owner-sibling',
-        reason: `Single-owner isolation: RedLine (CREW_ACTIVE_PERSONA=redline) cannot mutate sibling Crew store ${target.basename}. Deposit compliance blockers into .rainmaker-inbox.jsonl instead.`,
-      };
-    }
-
-    if (resulting.isFull) {
-      const err = checkCrewStoreJson(resulting.text, target.basename);
-      if (err) {
-        return {
-          decision: 'deny',
-          kind: 'sibling-store-censorship',
-          reason: `Blocked unsafe sibling Crew store write (${target.basename}): ${err}`,
-        };
-      }
-    } else {
-      const sensitive = findSensitiveMatch(combinedSnippets);
-      if (sensitive) {
-        return {
-          decision: 'deny',
-          kind: 'sibling-store-censorship',
-          reason: `Blocked censored ${sensitive.kind} in sibling Crew store ${target.basename}.`,
-        };
-      }
-    }
+    return {
+      decision: 'deny',
+      kind: 'single-owner-sibling',
+      reason: `Single-owner isolation: RedLine cannot directly write or mutate sibling Crew store ${target.basename}. Route proposals and compliance blockers via .rainmaker-inbox.jsonl instead.`,
+    };
   }
 
   if (target.basename === RAINMAKER_INBOX_FILE) {
