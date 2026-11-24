@@ -20,11 +20,12 @@ Locked Persona Identity & Canonical Interop Contract (`CREW_PROTOCOL.md` & `Crew
   - `LICENSE` must be a standard MIT license for `RedLine contributors`.
   - *Completed:* Created root `SPEC.md` (complete 6-phase target layout, Node `>=18` zero-dep contract, 13-persona `CREW_PIPELINE_ORDER`, `.redline.json` schema, `$CREW_CONFIG_DIR` 3-Tier Memory + Enclave Wall + anti-poisoning + GRPO + Inspector, wire envelopes, `.ai-audit/`/`.crew.json` read-only protection, Crew Spark `✦`, token ceilings, 8-harness matrix, and acceptance criteria) and MIT `LICENSE` (`RedLine contributors`).
 
-- [ ] Create `package.json`, `plugin.json`, `skills/plugin.json`, and `gemini-extension.json` using the exact shared pitch verbatim:
+- [x] Create `package.json`, `plugin.json`, `skills/plugin.json`, and `gemini-extension.json` using the exact shared pitch verbatim:
   - `package.json`: `"name": "redline"`, `"version": "0.1.0"`, `"private": true`, `"description": "<SHARED_PITCH>"`, `"license": "MIT"`, `"repository": "https://github.com/openasocket/RedLine"`, `"engines": { "node": ">=18" }`, `"pi": "./pi-extension/index.js"`, `"bin": { "redline-sync": "./scripts/install-all.js" }`, `"scripts": { "test": "node --test test/*.test.js", "sync": "node scripts/install-all.js", "install:all": "node scripts/install-all.js", "assets": "node scripts/build-assets.mjs" }`.
   - `plugin.json`: `{ "name": "redline", "description": "<SHARED_PITCH>", "skills": "./skills" }` (must NOT contain a `hooks` key).
   - `skills/plugin.json`: `{ "name": "redline", "description": "<SHARED_PITCH>", "skills": "." }` (must NOT contain a `hooks` key).
   - `gemini-extension.json`: `{ "name": "redline", "version": "0.1.0", "description": "<SHARED_PITCH>", "contextFileName": "AGENTS.md" }`.
+  - *Completed:* Created `package.json`, `plugin.json` (no `hooks` key), `skills/plugin.json` (no `hooks` key), and `gemini-extension.json` with verbatim shared pitch and Node `>=18` scripts/bin wiring.
 
 - [ ] Create Claude Code, OpenAI Codex, GitHub Copilot CLI, and Grok CLI plugin manifests using the exact shared pitch verbatim:
   - `.claude-plugin/plugin.json`: `name: "redline"`, `version: "0.1.0"`, `description: "<SHARED_PITCH>"`, `author: { "name": "redline contributors" }`, `keywords: ["legal-readiness", "privacy-parity", "oss-license", "gdpr", "ccpa", "platform-policy", "crew-universe", "vibes"]`, `hooks: ["./hooks/claude-hooks.json"]`.
