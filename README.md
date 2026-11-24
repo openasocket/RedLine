@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
-    <img src="assets/logo.svg" alt="RedLine — Juris Jules (Julian ↔ Julia)" width="680">
+    <img src="assets/logo.svg" alt="RedLine — Juris Jules (Julian ↔ Julia)" width="520">
   </picture>
 </p>
 
@@ -20,6 +20,18 @@
   <img src="https://img.shields.io/badge/automation-Crew%20Spark%20%E2%9C%A6%20(.crew%2Fsparks.yaml)-0f766e?style=flat-square&labelColor=1c1917" alt="Crew Spark Automation">
   <img src="https://img.shields.io/badge/harnesses-8%20AI%20Coding%20Agents-334155?style=flat-square&labelColor=1c1917" alt="8 AI Coding Agent Harnesses">
 </p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dual-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-dual.png">
+    <img src="assets/hero-dual.png" width="880" alt="RedLine Dual-Persona Hero Portraits: Juris Jules — Julian and Julia">
+  </picture>
+</p>
+
+| Default Persona: **Juris Julian** (`/redline persona julian`) | Companion Persona: **Juris Julia** (`/redline persona julia`) |
+| :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/julian-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/julian.png"><img src="assets/julian.png" width="200" alt="Juris Jules — Julian"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/julia-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/julia.png"><img src="assets/julia.png" width="200" alt="Juris Jules — Julia"></picture> |
 
 > [!IMPORTANT]
 > **Pre-Flight Risk Readiness — Never Formal Legal Counsel.**
