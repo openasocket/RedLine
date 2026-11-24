@@ -21,7 +21,7 @@ Architecture constraints:
   - `hooks/claude-hooks.json`: Hook wiring for `SessionStart` (`hooks/session-start.js`), `SubagentStart` (`hooks/subagent-start.js`), `UserPromptSubmit` (`hooks/prompt.js`), and `PreToolUse` (`Write|Edit|MultiEdit|NotebookEdit|Bash` → `hooks/guard.js`), each with `timeout: 10`. Confirm `hooks/hooks.json` does NOT exist.
   - *Completed:* Created `hooks/lib.js` (zero-dependency Node `>=18` helpers for levels/personas, `crewConfigDir`/`configBase`/`claudeDir`/`telemetryDir`, atomic `0o700`/`0o600` per-session hashed state & guard stats, bounded 4MB `readInput`, `emitContext`/`emitDeny`, `skills/redline/SKILL.md`-backed `rules()`, and `./ensemble` re-exports) and `hooks/claude-hooks.json` (all 4 hook events with `timeout: 10`, confirmed `hooks/hooks.json` absent); verified via isolated Node assertions.
 
-- [ ] Create `hooks/ensemble.js` for exact 13-Persona Crew Universe coexistence (`Crew/docs/11` §4.1):
+- [x] Create `hooks/ensemble.js` for exact 13-Persona Crew Universe coexistence (`Crew/docs/11` §4.1):
   - Define the **EXACT canonical 13-persona `CREW_PIPELINE_ORDER`** array (order is mandatory to prevent Ensemble leader-election split-brain):
     ```js
     const CREW_PIPELINE_ORDER = [
@@ -43,6 +43,7 @@ Architecture constraints:
   - Define `CREW_STORE_FILES` mapping all 13 persona IDs to `.<id>.json` (`.headhoncho.json` through `.dealmaker.json`).
   - Implement `detectCrewEnsemble(selfId, cwd, env)` supporting `CREW_SOLO_PERSONA=redline` override and scanning Claude (`CLAUDE_CONFIG_DIR` / `~/.claude`), Codex (`~/.codex`), Antigravity (`~/.gemini/config/plugins`), Gemini (`~/.gemini/extensions`), OpenCode (`~/.config/opencode/plugins`), Grok (`~/.grok/installed-plugins`), and repo-local `.<id>.json` stores to elect a deterministic `leaderId`.
   - Implement `formatEnsembleRules(rawRulesText, ensembleInfo)` that adapts `End every reply with ...` for domain-routed Ensemble mode and prepends `[13-Persona Crew Ensemble Active: <peers>]` only when `ensembleInfo.isEnsembleLeader === true`, preventing competing footers across installed personas.
+  - *Completed:* Created `hooks/ensemble.js` locking the exact canonical 13-persona `CREW_PIPELINE_ORDER` and `CREW_STORE_FILES`, multi-harness peer discovery across Claude/Codex/Antigravity/Gemini/OpenCode/Grok/repo stores with `CREW_SOLO_PERSONA` override, and leader-gated `formatEnsembleRules` footer adaptation; verified re-export parity through `hooks/lib.js` and leader-election assertions.
 
 - [ ] Create `hooks/ledger.js` for single-owner `.redline.json`, censorship, `<4096B` LF-only inbox appends, wire envelopes, Spark path resolution & read-only VIBES interop:
   - Implement `sanitizeText`, `sanitizeStringList`, `checkRedlineJson(rawText, opts)`, and `checkCrewStoreJson(rawText, filePath)` enforcing strict censorship (no secrets, URLs, IPs, emails, internal hostnames, or absolute local paths), validating `framing === 'pre-flight-risk-readiness-not-legal-counsel'`, and for `.jsonl` files (`.rainmaker-inbox.jsonl`) enforcing valid JSON objects, LF-only (`!rawText.includes('\r')`), and `Buffer.byteLength(line, 'utf8') < 4096` per line.
