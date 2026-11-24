@@ -15,8 +15,14 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { randomBytes } = require('crypto');
+const {
+  resolveCrewConfigDir,
+  readSafeDescriptorFile,
+} = require('../hooks/ensemble');
 
 const PLUGIN_ID = 'redline';
+const PERSONA_MANIFEST_FILE = 'crew-persona.json';
+const PRESENCE_MAX_LINE_BYTES = 4096;
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const SYNC_ITEMS = Object.freeze([
@@ -26,6 +32,7 @@ const SYNC_ITEMS = Object.freeze([
   'CREW_PROTOCOL.md',
   'LICENSE',
   'package.json',
+  'crew-persona.json',
   'plugin.json',
   'gemini-extension.json',
   '.claude-plugin',
@@ -780,6 +787,130 @@ function resolveConfigHome(home, env = process.env) {
   return env.XDG_CONFIG_HOME ? path.resolve(env.XDG_CONFIG_HOME) : path.join(home, '.config');
 }
 
+// --- §4.5 Self-Describing Persona Manifest Validation & Atomic Drop-In Presence ---
+
+function loadPersonaManifest(repoRoot = REPO_ROOT) {
+  const manifestPath = path.join(path.resolve(repoRoot), PERSONA_MANIFEST_FILE);
+  const res = readSafeDescriptorFile(manifestPath, { strictSchema: true, source: 'manifest' });
+  if (!res.ok) {
+    throw makeErr(`Invalid ${PERSONA_MANIFEST_FILE}: ${res.reason}`, res.code || 'INVALID_MANIFEST');
+  }
+  const desc = res.descriptor;
+  if (desc.id !== PLUGIN_ID) {
+    throw makeErr(
+      `Invalid ${PERSONA_MANIFEST_FILE}: expected id "${PLUGIN_ID}", got "${desc.id}"`,
+      'MANIFEST_ID_MISMATCH'
+    );
+  }
+  if (desc.clamped) {
+    throw makeErr(
+      `Invalid ${PERSONA_MANIFEST_FILE}: pipelinePriority (${desc.rawPipelinePriority}) violates reserved priority band`,
+      'MANIFEST_PRIORITY_INVALID'
+    );
+  }
+  return {
+    schemaVersion: desc.schemaVersion,
+    id: desc.id,
+    handle: desc.handle,
+    version: desc.version,
+    kind: desc.kind,
+    squad: desc.squad,
+    pipelinePriority: desc.pipelinePriority,
+    storeFile: desc.storeFile,
+    wireEnvelope: desc.wireEnvelope,
+    alterEgos: desc.alterEgos,
+    themePosture: desc.themePosture,
+    gates: desc.gates,
+    pushbackDomain: desc.pushbackDomain,
+    skills: desc.skills,
+    memoryNamespace: desc.memoryNamespace,
+    enclaveAware: desc.enclaveAware,
+    installerScript: desc.installerScript,
+  };
+}
+
+function assertNotSymlinkIfExists(targetPath, label) {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      throw makeErr(`Refusing to write through symlink ${label}: ${targetPath}`, 'SYMLINK_REJECTED');
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+function registerPersonaPresence(opts = {}) {
+  const env = opts.env || process.env;
+  const repoRoot = path.resolve(opts.repoRoot || REPO_ROOT);
+  const home = resolveHomeDir({ homeDir: opts.homeDir, env });
+  const dryRun = Boolean(opts.dryRun);
+
+  const manifest = loadPersonaManifest(repoRoot);
+  const crewDir = resolveCrewConfigDir(env, home);
+  const registryDir = path.join(crewDir, 'registry');
+  const personasDir = path.join(registryDir, 'personas');
+  const descriptorPath = path.join(personasDir, `${manifest.id}.json`);
+  const presencePath = path.join(registryDir, 'presence.jsonl');
+
+  const presenceEvent = {
+    tsIso: new Date().toISOString(),
+    event: 'installed',
+    id: manifest.id,
+    handle: manifest.handle,
+    version: manifest.version,
+    pipelinePriority: manifest.pipelinePriority,
+    storeFile: manifest.storeFile,
+  };
+  const presenceLine = JSON.stringify(presenceEvent) + '\n';
+  if (presenceLine.includes('\r') || presenceLine.split('\n').length !== 2) {
+    throw makeErr('Presence event must be a single LF-only JSONL line', 'INVALID_PRESENCE_LINE');
+  }
+  if (Buffer.byteLength(presenceLine, 'utf8') >= PRESENCE_MAX_LINE_BYTES) {
+    throw makeErr(
+      `Presence event exceeds ${PRESENCE_MAX_LINE_BYTES} bytes`,
+      'PRESENCE_LINE_TOO_LARGE'
+    );
+  }
+
+  if (dryRun) {
+    return {
+      action: 'would-register',
+      crewConfigDir: crewDir,
+      descriptorPath,
+      presencePath,
+      id: manifest.id,
+      handle: manifest.handle,
+      version: manifest.version,
+      pipelinePriority: manifest.pipelinePriority,
+      storeFile: manifest.storeFile,
+    };
+  }
+
+  assertNotSymlinkIfExists(registryDir, 'registry directory');
+  assertNotSymlinkIfExists(personasDir, 'personas directory');
+  assertNotSymlinkIfExists(descriptorPath, 'persona descriptor');
+  assertNotSymlinkIfExists(presencePath, 'presence log');
+
+  atomicWriteFile(descriptorPath, JSON.stringify(manifest, null, 2) + '\n', 0o600);
+  fs.mkdirSync(registryDir, { recursive: true });
+  fs.appendFileSync(presencePath, presenceLine, { encoding: 'utf8', mode: 0o600 });
+
+  return {
+    action: 'registered',
+    crewConfigDir: crewDir,
+    descriptorPath,
+    presencePath,
+    id: manifest.id,
+    handle: manifest.handle,
+    version: manifest.version,
+    pipelinePriority: manifest.pipelinePriority,
+    storeFile: manifest.storeFile,
+    presenceEvent,
+  };
+}
+
 function syncAllHarnesses(opts = {}) {
   const env = opts.env || process.env;
   const repoRoot = path.resolve(opts.repoRoot || REPO_ROOT);
@@ -1050,6 +1181,13 @@ function syncAllHarnesses(opts = {}) {
     harnesses.push(result);
   }
 
+  const registry = registerPersonaPresence({
+    repoRoot,
+    homeDir: home,
+    env,
+    dryRun,
+  });
+
   const detectedCount = harnesses.filter((h) => h.detected).length;
   const syncedCount = harnesses.filter((h) => h.action === 'synced' || h.action === 'would-sync').length;
   const totalPruned = harnesses.reduce((acc, h) => acc + h.pruned.length, 0);
@@ -1061,6 +1199,7 @@ function syncAllHarnesses(opts = {}) {
     checkOnly,
     pullStatus,
     syncItems: [...SYNC_ITEMS],
+    registry,
     summary: {
       totalHarnesses: harnesses.length,
       detected: detectedCount,
@@ -1077,6 +1216,11 @@ function formatSyncReport(report) {
     `RedLine 8-Harness Installer [${mode}] v${report.version}`,
     `Detected: ${report.summary.detected}/${report.summary.totalHarnesses} | Actioned: ${report.summary.synced} | Pruned: ${report.summary.pruned} | Git Pull: ${report.pullStatus}`,
   ];
+  if (report.registry) {
+    lines.push(
+      `Crew Registry: ${report.registry.action} -> ${report.registry.descriptorPath} (presence: ${report.registry.presencePath})`
+    );
+  }
   for (const h of report.harnesses) {
     const pruneNote = h.pruned.length > 0 ? ` (pruned ${h.pruned.length})` : '';
     const fileNote = h.copiedCount > 0 ? ` [${h.copiedCount} files]` : '';
@@ -1125,9 +1269,13 @@ if (require.main === module) {
 
 module.exports = {
   PLUGIN_ID,
+  PERSONA_MANIFEST_FILE,
   SYNC_ITEMS,
   VALID_PLUGIN_ID_RE,
   DANGEROUS_ENV_KEYS,
+  resolveCrewConfigDir,
+  loadPersonaManifest,
+  registerPersonaPresence,
   resolveCmdShim,
   buildSafeSpawnSpec,
   scrubChildEnv,

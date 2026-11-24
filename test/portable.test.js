@@ -117,6 +117,7 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
     'README.md',
     'SPEC.md',
     'package.json',
+    'crew-persona.json',
     'plugin.json',
     'gemini-extension.json',
     '.redline.json',
@@ -447,6 +448,7 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
       HOME: fakeHome,
       USERPROFILE: fakeHome,
       XDG_CONFIG_HOME: fakeXdg,
+      CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'),
       CLAUDE_CONFIG_DIR: path.join(fakeHome, '.claude'),
       CODEX_HOME: path.join(fakeHome, '.codex'),
       PATH: '',
@@ -512,6 +514,157 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
     assert.equal(cliJson.plugin, 'redline');
     assert.equal(cliJson.dryRun, true);
     assert.equal(cliJson.harnesses.length, 8);
+    assert.equal(cliJson.registry.action, 'would-register');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 6. §4.5 Self-Describing crew-persona.json & Atomic Drop-In Presence Registry
+// ============================================================================
+
+test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js registers presence atomically (zero writes on --dry-run)', () => {
+  const pkg = readJson('package.json');
+  const manifest = readJson('crew-persona.json');
+
+  // (a) Verify exact locked §4.5 values
+  assert.equal(manifest.schemaVersion, 1);
+  assert.equal(manifest.id, 'redline');
+  assert.equal(manifest.handle, 'RedLine');
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(manifest.kind, 'universal');
+  assert.equal(manifest.squad, 'ops');
+  assert.equal(manifest.pipelinePriority, 110);
+  assert.equal(manifest.storeFile, '.redline.json');
+  assert.equal(manifest.wireEnvelope, '[REDLINE-REVIEW]');
+  assert.deepEqual(manifest.alterEgos, [
+    { id: 'julian', name: 'Juris Julian' },
+    { id: 'julia', name: 'Juris Julia' },
+  ]);
+  assert.equal(manifest.themePosture, 'dual-adaptive');
+  assert.deepEqual(manifest.gates, ['Policy-Matches-Code', 'License-Clean', 'Regulatory-Ready']);
+  assert.equal(
+    manifest.pushbackDomain,
+    'Privacy/ToS drift from code behavior, copyleft/unapproved OSS licenses, GDPR/CCPA/App Store/Stripe policy violations'
+  );
+  assert.equal(manifest.memoryNamespace, 'memory/agents/redline');
+  assert.equal(manifest.enclaveAware, true);
+  assert.equal(manifest.installerScript, 'scripts/install-all.js');
+
+  // Verify skills match actual directories under skills/
+  const actualSkillDirs = fs
+    .readdirSync(path.join(REPO_ROOT, 'skills'), { withFileTypes: true })
+    .filter((ent) => ent.isDirectory())
+    .map((ent) => ent.name)
+    .sort();
+  assert.deepEqual([...manifest.skills].sort(), actualSkillDirs);
+
+  // Verify installer strict loader accepts repo-root crew-persona.json
+  const loaded = installer.loadPersonaManifest(REPO_ROOT);
+  assert.deepEqual(loaded, manifest);
+
+  // (b) Hermetic drop-in presence registration & --dry-run zero-write guarantee
+  const tmp = makeTempDir('rl-registry-');
+  try {
+    const fakeHome = path.join(tmp, 'home');
+    const customCrewDir = path.join(tmp, 'crew-config');
+    fs.mkdirSync(fakeHome, { recursive: true });
+
+    const isoEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
+      CREW_CONFIG_DIR: customCrewDir,
+      CLAUDE_CONFIG_DIR: path.join(fakeHome, '.claude'),
+      CODEX_HOME: path.join(fakeHome, '.codex'),
+      PATH: '',
+    };
+
+    const expectedDescriptor = path.join(customCrewDir, 'registry', 'personas', 'redline.json');
+    const expectedPresence = path.join(customCrewDir, 'registry', 'presence.jsonl');
+
+    // --dry-run via CLI subprocess logs target path cleanly and creates ZERO files/dirs
+    const dryCli = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'scripts', 'install-all.js'), '--dry-run', '--no-pull'],
+      { encoding: 'utf8', env: isoEnv, shell: false, timeout: 10000 }
+    );
+    assert.equal(dryCli.status, 0, `install-all --dry-run failed: ${dryCli.stderr}`);
+    assert.ok(dryCli.stdout.includes(expectedDescriptor), 'dry-run output must log descriptor target path');
+    assert.ok(dryCli.stdout.includes('would-register'), 'dry-run output must show would-register');
+    assert.equal(fs.existsSync(customCrewDir), false, '--dry-run must NOT create CREW_CONFIG_DIR');
+    assert.equal(fs.existsSync(expectedDescriptor), false, '--dry-run must NOT write redline.json');
+    assert.equal(fs.existsSync(expectedPresence), false, '--dry-run must NOT write presence.jsonl');
+
+    // Live sync writes ONLY redline.json atomically and appends one <4096B LF-only event to presence.jsonl
+    const liveReport = installer.syncAllHarnesses({
+      repoRoot: REPO_ROOT,
+      homeDir: fakeHome,
+      env: isoEnv,
+      dryRun: false,
+      noPull: true,
+    });
+    assert.equal(liveReport.registry.action, 'registered');
+    assert.equal(liveReport.registry.descriptorPath, expectedDescriptor);
+    assert.equal(liveReport.registry.presencePath, expectedPresence);
+    assert.equal(fs.existsSync(expectedDescriptor), true);
+    assert.equal(fs.existsSync(expectedPresence), true);
+
+    const personaEntries = fs.readdirSync(path.join(customCrewDir, 'registry', 'personas'));
+    assert.deepEqual(personaEntries, ['redline.json']);
+
+    const writtenDescriptor = JSON.parse(fs.readFileSync(expectedDescriptor, 'utf8'));
+    assert.deepEqual(writtenDescriptor, manifest);
+
+    const rawPresence = fs.readFileSync(expectedPresence, 'utf8');
+    assert.equal(rawPresence.includes('\r'), false, 'presence.jsonl must be LF-only');
+    assert.equal(rawPresence.endsWith('\n'), true);
+    const lines = rawPresence.trim().split('\n');
+    assert.equal(lines.length, 1);
+    assert.ok(Buffer.byteLength(lines[0] + '\n', 'utf8') < 4096);
+
+    const evt = JSON.parse(lines[0]);
+    assert.equal(typeof evt.tsIso, 'string');
+    assert.ok(!Number.isNaN(Date.parse(evt.tsIso)));
+    assert.equal(evt.event, 'installed');
+    assert.equal(evt.id, 'redline');
+    assert.equal(evt.handle, 'RedLine');
+    assert.equal(evt.version, pkg.version);
+    assert.equal(evt.pipelinePriority, 110);
+    assert.equal(evt.storeFile, '.redline.json');
+
+    // Default fallback when CREW_CONFIG_DIR is unset resolves to ~/.config/crew
+    const envNoCrewOverride = { ...isoEnv, CREW_CONFIG_DIR: '' };
+    const defaultReg = installer.registerPersonaPresence({
+      repoRoot: REPO_ROOT,
+      homeDir: fakeHome,
+      env: envNoCrewOverride,
+      dryRun: true,
+    });
+    assert.equal(
+      defaultReg.descriptorPath,
+      path.join(fakeHome, '.config', 'crew', 'registry', 'personas', 'redline.json')
+    );
+
+    // Reject symlink target at redline.json
+    const symCrewDir = path.join(tmp, 'sym-crew');
+    const symPersonasDir = path.join(symCrewDir, 'registry', 'personas');
+    fs.mkdirSync(symPersonasDir, { recursive: true });
+    const decoy = path.join(tmp, 'decoy.json');
+    fs.writeFileSync(decoy, '{}\n');
+    fs.symlinkSync(decoy, path.join(symPersonasDir, 'redline.json'));
+    assert.throws(
+      () =>
+        installer.registerPersonaPresence({
+          repoRoot: REPO_ROOT,
+          homeDir: fakeHome,
+          env: { ...isoEnv, CREW_CONFIG_DIR: symCrewDir },
+          dryRun: false,
+        }),
+      /symlink/i
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
