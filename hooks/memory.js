@@ -41,6 +41,279 @@ const BUCKETS = Object.freeze([
 const DEFAULT_STALE_AFTER_DAYS = 45;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+const PROTECTED_WRITE_BUCKETS = new Set(['preferences', 'learned-skills']);
+const UNTRUSTED_SOURCES = new Set([
+  'untrusted',
+  'external-human',
+  'webhook',
+  'cross-effort',
+  'spark-event',
+]);
+
+const UNTRUSTED_TAG_PATTERNS = [
+  /<untrusted_external_human_data\b/i,
+  /<untrusted_event_data\b/i,
+  /<untrusted_cross_effort_data\b/i,
+  /\buntrusted_data\s*=\s*["']true["']/i,
+];
+
+const REGULATED_MARKER_PATTERNS = [
+  {
+    kind: 'cui-itar',
+    regex: /\bCUI\/\/[A-Za-z0-9 _/-]+\b|\bCUI\b|\bCONTROLLED\s+UNCLASSIFIED\s+INFORMATION\b|\bITAR\b|\bDFARS\s*252\.204-7012\b|\bNIST\s+SP\s+800-171\b|\bEXPORT[\s-]CONTROLLED\b|\bNOFORN\b|\bFOUO\b/,
+  },
+  {
+    kind: 'cui-itar',
+    regex: /\b(?:cui\/\/[a-z0-9 _/-]+|controlled\s+unclassified\s+information|dfars\s*252\.204-7012|nist\s+sp\s+800-171|export[\s-]controlled)\b/i,
+  },
+  {
+    kind: 'pci-cvv',
+    regex: /\b(?:CVV|CVC|CVV2|CVC2)\s*[:=#]?\s*\d{3,4}\b/i,
+  },
+  {
+    kind: 'pci-pan',
+    regex: /\b(?:PAN|PRIMARY\s+ACCOUNT\s+NUMBER|CARD[\s_-]?NUMBER)\s*[:=#]?\s*(?:\d[ -]?){13,19}\b/i,
+  },
+  {
+    kind: 'hipaa-phi',
+    regex: /\b(?:ePHI|PHI)\b/,
+  },
+  {
+    kind: 'hipaa-phi',
+    regex: /\b(?:HIPAA[\s-]*(?:SAFE[\s-]*HARBOR|PHI|COVERED[\s-]+ENTITY|PATIENT|BAA)|PROTECTED\s+HEALTH\s+INFORMATION)\b|\b(?:MRN|MEDICAL\s+RECORD(?:\s+NUMBER)?|PATIENT[\s_-]?ID|PATIENT\s+NAME|HEALTH\s+PLAN\s+BENEFICIARY)\s*[:=#]\s*[^\s,;]+/i,
+  },
+  {
+    kind: 'ssn',
+    regex: /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b|\bSSN\s*[:=#]?\s*\d{3}[-\s]?\d{2}[-\s]?\d{4}\b/i,
+  },
+];
+
+// Matches candidate 13-19 digit PAN sequences (contiguous or grouped by space/hyphen).
+const PAN_CANDIDATE_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
+const MAJOR_IIN_PAN_RE =
+  /^(?:4\d{12,18}|5[1-5]\d{11,17}|2(?:22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720)\d{9,15}|3[47]\d{11,17}|3(?:0[0-5]|[68]\d)\d{10,16}|6(?:011|5\d{2})\d{9,15}|35\d{11,17})$/;
+const GROUPED_CARD_RE = /^\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,7}$/;
+
+function collectStrings(value, out = [], seen = new WeakSet()) {
+  if (typeof value === 'string') {
+    if (value) out.push(value);
+    return out;
+  }
+  if (!value || typeof value !== 'object') return out;
+  if (seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out, seen);
+  } else {
+    for (const val of Object.values(value)) collectStrings(val, out, seen);
+  }
+  return out;
+}
+
+function luhnValid(digits) {
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return false;
+    if (dbl) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+function detectPanInText(text) {
+  PAN_CANDIDATE_RE.lastIndex = 0;
+  let match;
+  while ((match = PAN_CANDIDATE_RE.exec(text)) !== null) {
+    const raw = match[0].trim();
+    const digits = raw.replace(/[ -]/g, '');
+    if (digits.length < 13 || digits.length > 19) continue;
+    if (/^(\d)\1+$/.test(digits)) continue;
+    if (MAJOR_IIN_PAN_RE.test(digits) || GROUPED_CARD_RE.test(raw)) {
+      PAN_CANDIDATE_RE.lastIndex = 0;
+      return true;
+    }
+    // Reject bare 13-digit Unix epoch timestamps unless grouped or IIN-matched.
+    if (digits.length >= 14 && digits.length <= 19 && luhnValid(digits)) {
+      PAN_CANDIDATE_RE.lastIndex = 0;
+      return true;
+    }
+  }
+  PAN_CANDIDATE_RE.lastIndex = 0;
+  return false;
+}
+
+function findRegulatedMarkers(input) {
+  const strings = collectStrings(input);
+  const found = [];
+  const seenKinds = new Set();
+
+  for (const text of strings) {
+    for (const check of REGULATED_MARKER_PATTERNS) {
+      if (check.regex.test(text) && !seenKinds.has(check.kind)) {
+        seenKinds.add(check.kind);
+        found.push({ kind: check.kind });
+      }
+    }
+    if (!seenKinds.has('pci-pan') && detectPanInText(text)) {
+      seenKinds.add('pci-pan');
+      found.push({ kind: 'pci-pan' });
+    }
+  }
+  return found;
+}
+
+function containsRegulatedMarkers(input) {
+  return findRegulatedMarkers(input).length > 0;
+}
+
+function hasUntrustedMarkers(input) {
+  const strings = collectStrings(input);
+  for (const text of strings) {
+    for (const re of UNTRUSTED_TAG_PATTERNS) {
+      if (re.test(text)) return true;
+    }
+  }
+  return false;
+}
+
+// Hard Compliance Compartment Wall (INV-DC-10): blocks regulated records or markers from
+// entering commercial memory or global GRPO pools, and blocks cross-enclave leakage.
+function validateCompartmentTransfer(record, targetScope = 'commercial') {
+  const targetObj =
+    targetScope && typeof targetScope === 'object'
+      ? targetScope
+      : { scope: String(targetScope || 'commercial') };
+  const targetNorm = String(targetObj.scope || 'commercial').trim().toLowerCase();
+  const targetIsCommercial =
+    targetNorm === 'commercial' ||
+    targetNorm === 'default' ||
+    targetNorm === 'global' ||
+    targetNorm === 'commercial-grpo';
+
+  const recObj = record && typeof record === 'object' ? record : null;
+  const recScope = recObj ? String(recObj.scope || '').trim().toLowerCase() : '';
+  const recClass = recObj ? String(recObj.classification || '').trim().toLowerCase() : '';
+  const recTier =
+    recObj && recObj.compartment && typeof recObj.compartment === 'object'
+      ? String(recObj.compartment.tier || '').trim().toLowerCase()
+      : '';
+  const recEnclaveId = recObj ? String(recObj.enclaveId || '').trim().toLowerCase() : '';
+  const recAllowExport = recObj ? recObj.allowGlobalExport : undefined;
+
+  if (targetIsCommercial) {
+    const regulatedOrigin =
+      (REGULATED_TIERS.has(recScope) && recScope) ||
+      (REGULATED_TIERS.has(recClass) && recClass) ||
+      (REGULATED_TIERS.has(recTier) && recTier) ||
+      (recAllowExport === false ? 'restricted-enclave' : null);
+
+    if (regulatedOrigin) {
+      return {
+        allowed: false,
+        code: 'COMPARTMENT_WALL_BLOCKED',
+        reason: `Hard Compliance Compartment Wall (INV-DC-10): regulated "${regulatedOrigin}" memory cannot be written, exported, synced, or promoted into commercial scope`,
+      };
+    }
+
+    const markers = findRegulatedMarkers(record);
+    if (markers.length > 0) {
+      const kinds = markers.map((m) => m.kind).join(', ');
+      return {
+        allowed: false,
+        code: 'COMPARTMENT_WALL_BLOCKED',
+        reason: `Hard Compliance Compartment Wall (INV-DC-10): payload contains regulated marker(s) [${kinds}] and cannot enter commercial memory or global GRPO pool`,
+      };
+    }
+    return { allowed: true, code: 'OK', reason: null };
+  }
+
+  // Target is a regulated enclave: prevent cross-compartment or cross-enclave bleed.
+  if (REGULATED_TIERS.has(targetNorm)) {
+    if (REGULATED_TIERS.has(recScope) && recScope !== targetNorm) {
+      return {
+        allowed: false,
+        code: 'COMPARTMENT_WALL_BLOCKED',
+        reason: `Hard Compliance Compartment Wall (INV-DC-10): cannot transfer "${recScope}" record into "${targetNorm}" enclave`,
+      };
+    }
+    if (REGULATED_TIERS.has(recClass) && recClass !== targetNorm) {
+      return {
+        allowed: false,
+        code: 'COMPARTMENT_WALL_BLOCKED',
+        reason: `Hard Compliance Compartment Wall (INV-DC-10): cannot downgrade or cross-transfer classification "${recClass}" into "${targetNorm}" enclave`,
+      };
+    }
+    const targetEnclave = String(targetObj.enclaveId || '').trim().toLowerCase();
+    if (recEnclaveId && targetEnclave && recEnclaveId !== 'default' && recEnclaveId !== targetEnclave) {
+      return {
+        allowed: false,
+        code: 'COMPARTMENT_WALL_BLOCKED',
+        reason: `Hard Compliance Compartment Wall (INV-DC-10): cannot transfer memory from enclave "${recEnclaveId}" into enclave "${targetEnclave}"`,
+      };
+    }
+  }
+
+  return { allowed: true, code: 'OK', reason: null };
+}
+
+// Tier 3 Memory Write Authority (Anti-Memory-Poisoning Gate): hard-blocks untrusted payloads
+// from mutating durable preferences or learned-skills, and enforces Compartment Wall when scoped.
+function validateMemoryWrite(bucket, payload, writeContext = {}) {
+  const rawBucket = String(bucket || '').trim().toLowerCase();
+  let normBucket = rawBucket;
+  if (rawBucket === 'preference' || rawBucket === 'preferences') normBucket = 'preferences';
+  else if (
+    rawBucket === 'learned-skill' ||
+    rawBucket === 'learned-skills' ||
+    rawBucket === 'skill' ||
+    rawBucket === 'skills'
+  ) {
+    normBucket = 'learned-skills';
+  }
+
+  const ctx = writeContext && typeof writeContext === 'object' ? writeContext : {};
+  const payloadObj = payload && typeof payload === 'object' ? payload : null;
+
+  const ctxTrust = String(ctx.trustTier || '').trim().toLowerCase();
+  const payloadTrust = payloadObj ? String(payloadObj.trustTier || '').trim().toLowerCase() : '';
+  const ctxSource = String(ctx.source || '').trim().toLowerCase();
+  const payloadSource = payloadObj ? String(payloadObj.source || '').trim().toLowerCase() : '';
+
+  const isUntrusted =
+    hasUntrustedMarkers(payload) ||
+    hasUntrustedMarkers(ctx) ||
+    ctxTrust === 'untrusted' ||
+    payloadTrust === 'untrusted' ||
+    UNTRUSTED_SOURCES.has(ctxSource) ||
+    UNTRUSTED_SOURCES.has(payloadSource);
+
+  if (PROTECTED_WRITE_BUCKETS.has(normBucket) && isUntrusted) {
+    return {
+      allowed: false,
+      code: 'MEMORY_POISONING_BLOCKED',
+      reason: `Memory Write Authority blocked untrusted mutation of durable bucket "${normBucket}" (untrusted envelope tag, trustTier, or source detected)`,
+    };
+  }
+
+  if (ctx.targetScope !== undefined || ctx.scope !== undefined) {
+    const transfer = validateCompartmentTransfer(
+      payload,
+      ctx.targetScope !== undefined
+        ? ctx.targetScope
+        : { scope: ctx.scope, enclaveId: ctx.enclaveId }
+    );
+    if (!transfer.allowed) return transfer;
+  }
+
+  return { allowed: true, code: 'OK', reason: null };
+}
+
 function makeError(message, code) {
   const err = new Error(message);
   err.code = code;
@@ -586,8 +859,26 @@ function readBucket(bucket, opts = {}) {
   return readJsonlFile(bucketFileFor(normBucket, paths));
 }
 
-// Internal security gate hook (expanded with Compartment Wall & Anti-Poisoning in Task 2).
-function enforceWriteSecurityGates(_bucket, _payload, _paths, _writeContext) {
+// Enforces both Tier 3 Memory Write Authority (anti-poisoning) and Tier 2 Hard Compliance
+// Compartment Wall (INV-DC-10) on every write/edit entrypoint so callers cannot bypass them.
+function enforceWriteSecurityGates(bucket, payload, paths, writeContext = {}, opts = {}) {
+  const mergedCtx = {
+    ...(writeContext && typeof writeContext === 'object' ? writeContext : {}),
+    ...(opts.trustTier && !(writeContext && writeContext.trustTier) ? { trustTier: opts.trustTier } : {}),
+    ...(opts.source && !(writeContext && writeContext.source) ? { source: opts.source } : {}),
+    targetScope: {
+      scope: paths.scope,
+      enclaveId: paths.enclaveId,
+      allowGlobalExport: paths.allowGlobalExport,
+    },
+  };
+
+  const writeCheck = validateMemoryWrite(bucket, payload, mergedCtx);
+  if (!writeCheck.allowed) return writeCheck;
+
+  const compartmentCheck = validateCompartmentTransfer(payload, mergedCtx.targetScope);
+  if (!compartmentCheck.allowed) return compartmentCheck;
+
   return { allowed: true, code: 'OK', reason: null };
 }
 
@@ -596,7 +887,7 @@ function writeMemory(bucket, payload = {}, opts = {}) {
   const paths = resolveMemoryPaths(opts);
   const writeContext = opts.writeContext || {};
 
-  const gate = enforceWriteSecurityGates(normBucket, payload, paths, writeContext);
+  const gate = enforceWriteSecurityGates(normBucket, payload, paths, writeContext, opts);
   if (!gate.allowed) {
     return { ok: false, allowed: false, code: gate.code, reason: gate.reason };
   }
@@ -760,7 +1051,7 @@ function readTeamCanon(opts = {}) {
 
 function writeTeamCanon(canonData = {}, opts = {}) {
   const paths = resolveMemoryPaths(opts);
-  const gate = enforceWriteSecurityGates('team-canon', canonData, paths, opts.writeContext || {});
+  const gate = enforceWriteSecurityGates('team-canon', canonData, paths, opts.writeContext || {}, opts);
   if (!gate.allowed) {
     return { ok: false, allowed: false, code: gate.code, reason: gate.reason };
   }
@@ -779,7 +1070,7 @@ function readCausalGraph(opts = {}) {
 
 function appendCausalGraphEdge(edge = {}, opts = {}) {
   const paths = resolveMemoryPaths(opts);
-  const gate = enforceWriteSecurityGates('causal-graph', edge, paths, opts.writeContext || {});
+  const gate = enforceWriteSecurityGates('causal-graph', edge, paths, opts.writeContext || {}, opts);
   if (!gate.allowed) {
     return { ok: false, allowed: false, code: gate.code, reason: gate.reason };
   }
@@ -929,6 +1220,11 @@ function pinMemory(idOrOpts, pinnedArg, optsArg) {
     return { ok: false, code: 'NOT_FOUND', reason: `Memory "${String(id || '')}" not found in scope ${paths.scope}` };
   }
 
+  const gate = enforceWriteSecurityGates(found.bucket, { pinned: Boolean(pinned) }, paths, opts.writeContext || {}, opts);
+  if (!gate.allowed) {
+    return { ok: false, allowed: false, code: gate.code, reason: gate.reason };
+  }
+
   const nowIso = new Date().toISOString();
   const updated = {
     ...found.record,
@@ -982,7 +1278,7 @@ function editMemory(idOrOpts, updatesArg, optsArg) {
           : { summary: updates }
       : (updates && typeof updates === 'object' ? updates : {});
 
-  const gate = enforceWriteSecurityGates(found.bucket, patchObj, paths, opts.writeContext || {});
+  const gate = enforceWriteSecurityGates(found.bucket, patchObj, paths, opts.writeContext || {}, opts);
   if (!gate.allowed) {
     return { ok: false, allowed: false, code: gate.code, reason: gate.reason };
   }
@@ -1096,11 +1392,18 @@ module.exports = {
   BUCKETS,
   DEFAULT_STALE_AFTER_DAYS,
   REGULATED_TIERS,
+  PROTECTED_WRITE_BUCKETS,
+  UNTRUSTED_SOURCES,
   validateSlug,
   normalizeScope,
   normalizeBucket,
   resolveMemoryPaths,
   resolveLearnedSkillPath,
+  findRegulatedMarkers,
+  containsRegulatedMarkers,
+  hasUntrustedMarkers,
+  validateCompartmentTransfer,
+  validateMemoryWrite,
   serializeJsonlLine,
   buildRecordEnvelope,
   formatLearnedSkillMarkdown,
