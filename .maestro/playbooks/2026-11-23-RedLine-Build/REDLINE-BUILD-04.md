@@ -1,34 +1,47 @@
-# RedLine Build Phase 4: Standardized 3-Tier Memory Module & Crew Spark (`✦`) Templates
+# RedLine Build Phase 4: Unified `$CREW_CONFIG_DIR` 3-Tier Memory & Crew Spark (`✦`) Templates
 
-<!-- MAESTRO:MODEL tier="high" effort="high" reason="Implements the Crew Universe 3-Tier Memory engine with Hard Compliance Compartment Wall, Anti-Memory-Poisoning Gate, GRPO passive scoring, and deviation-driven token-bounded injection." -->
+<!-- MAESTRO:MODEL tier="high" effort="high" reason="Implements the canonical $CREW_CONFIG_DIR 3-Tier Memory engine (JSONL envelope, enclave compartment walls, Memory Write Authority anti-poisoning gate, GRPO passive signals, deviation-driven token-bounded injection, and inspect/pin/edit/forget/reset controls) plus Crew Spark templates." -->
 
 Sequential order: Phase 4 of 6 (depends on Phase 3 `hooks/lib.js` and `hooks/ledger.js`).
-Specification authority: `CREW_PROTOCOL.md` §4 & Crew Universe Expansion Canon (`docs/11-CREW-EXPANSION-ROSTER-AND-MEMORY-SPEC.md` §3).
+Specification authority: `CREW_PROTOCOL.md` §4 & `Crew/docs/11-CREW-EXPANSION-ROSTER-AND-MEMORY-SPEC.md` §4.3.
+Canonical Storage Layout (`$CREW_CONFIG_DIR` defaults to `~/.config/crew`; overridable via `CREW_CONFIG_DIR`; NEVER invent divergent per-persona memory paths outside `$CREW_CONFIG_DIR`):
+- Commercial scope:
+  - `$CREW_CONFIG_DIR/memory/agents/redline/preferences.jsonl` (max 24)
+  - `$CREW_CONFIG_DIR/memory/agents/redline/insights.jsonl` (max 32)
+  - `$CREW_CONFIG_DIR/memory/agents/redline/learned-skills/<slug>.md` (max 16)
+  - `$CREW_CONFIG_DIR/memory/agents/redline/dead-ends.jsonl` (max 24)
+  - `$CREW_CONFIG_DIR/memory/teams/<team-slug>/canon-truth.json` & `causal-graph.jsonl`
+  - `$CREW_CONFIG_DIR/memory/grpo-signals.jsonl`
+- Regulated Enclave scope (`cmmc`, `finsec`, `hipaa` — Hard Compliance Compartment Wall):
+  - `$CREW_CONFIG_DIR/enclaves/<enclave-id>/memory/agents/redline/{preferences.jsonl,insights.jsonl,learned-skills/<slug>.md,dead-ends.jsonl}`
+  - `$CREW_CONFIG_DIR/enclaves/<enclave-id>/team-memory/{canon-truth.json,causal-graph.jsonl}`
+  - `$CREW_CONFIG_DIR/enclaves/<enclave-id>/grpo-signals.jsonl`
 
-- [ ] Create `hooks/memory.js` implementing Tier 1 bounded storage and human controls:
-  - Enforce hard bucket caps (`MAX_PREFERENCES = 24`, `MAX_INSIGHTS = 32`, `MAX_LEARNED_SKILLS = 16`, `MAX_DEAD_ENDS = 24`) and strict censorship (`sanitizeText` from `hooks/ledger.js`).
-  - Support `preferences` (`{ id, key, value, confidence, pinned, updatedAt, staleAfterDays }`) with anti-rut staleness decay (`applyStalenessDecay(prefs, now)` lowering unpinned stale entries' confidence over time without deleting pinned entries).
-  - Support `insights` (`HYPERAGENT` causal tuples `{ id, context, hypothesis, action, verifiedOutcome, supersedes, grpoScore, compartmentTier, updatedAt }`) with supersede-chaining so newer verified insights demote superseded ones.
-  - Support `learnedSkills` (`{ id, title, steps, grpoScore, pinned, updatedAt }`) and `deadEnds` (`{ id, signature, failure, avoidance, occurrences, lastSeenAt }`) with deduplication by `signature` (`INV-15` repeated-failure prevention).
-  - Implement transparent human controls: `listMemories(ledger, filters)`, `pinMemory(ledger, id, pinned)`, `editMemory(ledger, id, patch)`, `forgetMemory(ledger, id)`, and `resetMemory(ledger, { keepPinned })`.
+- [ ] Create `hooks/memory.js` implementing canonical `$CREW_CONFIG_DIR` Tier 1 & Tier 2 storage, Unified JSONL Record Envelope, and Human Inspector controls:
+  - Implement safe path resolvers (`resolveMemoryPaths({ scope, enclaveId, teamSlug, env })`) validating `<enclave-id>`, `<team-slug>`, and learned-skill `<slug>` against `SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/` to block `..` path traversal.
+  - Enforce the **Unified JSONL Record Envelope** (`< 4096` bytes UTF-8 per line, LF-only `\n`, censored via `sanitizeText`):
+    `{ id, personaId: 'redline', bucket, scope, trustTier, classification, confidence, grpoScore, supersedes, createdAtIso, lastConfirmedIso, summary, tags }` plus bucket-specific metadata (`key`/`value`/`pinned`/`staleAfterDays` for `preferences`; `context`/`hypothesis`/`action`/`verifiedOutcome` for `insights`; `signature`/`failure`/`avoidance`/`occurrences` for `dead-ends`). Store `learned-skills` as human-editable Markdown files (`learned-skills/<slug>.md`) with compact YAML frontmatter containing the same canonical metadata fields.
+  - Enforce hard bucket caps (`MAX_PREFERENCES = 24`, `MAX_INSIGHTS = 32`, `MAX_LEARNED_SKILLS = 16`, `MAX_DEAD_ENDS = 24`), anti-rut staleness decay (`applyStalenessDecay` lowering unpinned stale preference confidence without touching `pinned: true`), `HYPERAGENT` `supersedes` resolution, and `INV-15` dead-end deduplication by `signature`.
+  - Support Tier 2 Team Shared Memory read/write (`readTeamCanon`, `writeTeamCanon`, `appendCausalGraphEdge` `<4096B` LF-only) scoped to `memory/teams/<team-slug>/` (commercial) or `enclaves/<enclave-id>/team-memory/` (regulated).
+  - Implement transparent human Inspector controls across all 4 buckets (including `learned-skills/<slug>.md`): **`inspectMemories`** (plus `listMemories` alias), **`pinMemory`**, **`editMemory`**, **`forgetMemory`**, and **`resetMemory({ keepPinned })`**.
 
-- [ ] Implement Tier 2 Hard Compliance Compartment Wall and Tier 3 Anti-Memory-Poisoning Gate in `hooks/memory.js`:
-  - **Hard Compliance Compartment Wall (`validateCompartmentTransfer(entry, targetCompartment)`):**
+- [ ] Implement Tier 2 Hard Compliance Compartment Wall (`INV-DC-10`) and Tier 3 Memory Write Authority (Anti-Memory-Poisoning Gate) in `hooks/memory.js`:
+  - **Hard Compliance Compartment Wall (`validateCompartmentTransfer(record, targetScope)` & `containsRegulatedMarkers(text)`):**
     - Regulated compartment tiers: `REGULATED_TIERS = new Set(['cmmc', 'finsec', 'hipaa'])`.
-    - Scan text for regulated data markers (CUI/ITAR markings, PCI PAN/CVV sequences, HIPAA Safe-Harbor PHI markers, SSN patterns).
-    - Strictly block exporting, syncing, or promoting any memory from a regulated compartment (or containing regulated markers) into a `commercial` compartment or global cross-workspace cache (`~/.config/redline/memory-global.json`). Return `{ allowed: false, reason }` and never silently downgrade `compartmentTier`.
-  - **Anti-Memory-Poisoning Gate (`validateMemoryWrite(bucket, payload, writeContext)`):**
-    - Detect untrusted envelope tags (`<untrusted_external_human_data`, `<untrusted_event_data`, `<untrusted_cross_effort_data`, `untrusted_data="true"`) OR `writeContext.source` in `['untrusted', 'external-human', 'webhook', 'cross-effort', 'spark-event']`.
-    - Hard-block any mutation to `preferences` or `learnedSkills` originating from untrusted payloads (`{ allowed: false, code: 'MEMORY_POISONING_BLOCKED', reason }`).
-    - Permit read-only observation or quarantined candidate logging only when explicitly sanitized and never promoted into `preferences` / `learnedSkills` without trusted human or verified internal execution authority.
+    - Scan text/payloads for regulated markers (CUI/ITAR markings, PCI PAN/CVV sequences including 13–19 digit card patterns, HIPAA Safe-Harbor PHI markers, SSN patterns).
+    - Strictly block writing, exporting, syncing, or promoting any regulated memory (or any payload containing regulated markers) into commercial `$CREW_CONFIG_DIR/memory/...` or global `$CREW_CONFIG_DIR/memory/grpo-signals.jsonl`. Return `{ allowed: false, code: 'COMPARTMENT_WALL_BLOCKED', reason }` and never silently downgrade `classification`/`scope`.
+  - **Memory Write Authority / Anti-Memory-Poisoning Gate (`validateMemoryWrite(bucket, payload, writeContext)`):**
+    - Detect untrusted envelope tags (`<untrusted_external_human_data`, `<untrusted_event_data`, `<untrusted_cross_effort_data`, `untrusted_data="true"`) OR `writeContext.trustTier === 'untrusted'` OR `writeContext.source` in `['untrusted', 'external-human', 'webhook', 'cross-effort', 'spark-event']`.
+    - Hard-block any direct mutation to `preferences` (`preferences.jsonl`) or `learned-skills` (`learned-skills/<slug>.md`) originating from untrusted payloads (`{ allowed: false, code: 'MEMORY_POISONING_BLOCKED', reason }`).
+    - Enforce this gate inside every write/edit entrypoint in `hooks/memory.js` so callers cannot bypass it.
 
-- [ ] Implement Tier 3 Deviation-Driven Memory Injection and Training-Free GRPO Passive Scoring in `hooks/memory.js`:
-  - `scoreMemoryOutcome(ledger, id, signal)`: Updates `grpoScore` deterministically in `[0.0, 1.0]` based on objective signals (`vv_accepted: +0.15`, `rejection_prevented: +0.20`, `license_ci_pass: +0.10`, `user_pinned: +0.15`, `user_reverted_or_edited: -0.15`, `false_positive: -0.20`, `compliance_miss: -0.35`).
-  - `selectRelevantMemories(ledger, { taskText, files, domain, maxTokens = 1500 })`: Scores memories by domain/keyword/file-signature match + `grpoScore` + `pinned` boost + recency, filters out superseded insights and compartment-mismatched entries, and packs a compact Markdown digest guaranteed `<= maxTokens * 4` chars (default `<= 1,500` tokens, hard ceiling `2,500` tokens) so `.redline.json` never bloats session prompts.
+- [ ] Implement Tier 3 Training-Free GRPO Passive Scoring (`grpo-signals.jsonl`) and Deviation-Driven Token-Bounded Injection in `hooks/memory.js`:
+  - `recordGrpoSignal({ memoryId, signal, outcomeSummary, scope, enclaveId, env })`: Maps objective signals (`vv_accepted: +0.15`, `rejection_prevented: +0.20`, `license_ci_pass: +0.10`, `user_pinned: +0.15`, `user_reverted_or_edited: -0.15`, `false_positive: -0.20`, `compliance_miss: -0.35`), updates the target memory's `grpoScore` clamped to `[0.0, 1.0]`, and appends a censored `< 4096`B LF-only signal record to `$CREW_CONFIG_DIR/memory/grpo-signals.jsonl` (commercial) OR `$CREW_CONFIG_DIR/enclaves/<enclave-id>/grpo-signals.jsonl` (regulated — zero export to global pool!).
+  - `selectRelevantMemories({ taskText, files, domain, scope, enclaveId, teamSlug, maxTokens = 1500, env })`: Reads only from the authorized scope (`commercial` OR matching `enclaveId`), scores active entries by domain/keyword/file-signature match + `grpoScore` + `pinned` boost + recency, excludes superseded insights and stale zero-confidence items, and packs a compact Markdown digest guaranteed strictly `<= Math.min(maxTokens, 2500) * 4` chars (default `<= 1,500` tokens, hard ceiling `2,500` tokens)—never dumping raw JSON stores!
 
 - [ ] Create starter **Crew Spark (`✦`)** automation template in `templates/sparks.yaml`:
-  - Define a clean, valid `.crew/sparks.yaml` template (using canonical `{{SPARK_*}}` template variables — NOT legacy Cue naming) containing 3 ready-to-use RedLine compliance automations under `pipeline_name: "redline-preflight-shield"`:
-    1. `redline-lockfile-license-watch` (`file.changed` watching lockfiles → `/redline-license` check).
-    2. `redline-pr-policy-review` (`github.pull_request` with `<untrusted_event_data untrusted_data="true">` shielding → `/redline-review` pre-flight check).
-    3. `redline-weekly-policy-parity` (`time.scheduled` weekly Delta-Only check → `/redline-policy` + `/redline-regulatory` drift report).
-  - Verify `hooks/memory.js` loads cleanly and passes an inline smoke test verifying compartment wall isolation, anti-poisoning rejection, and token-budget capping.
+  - Define a clean, valid `.crew/sparks.yaml` template (canonical `{{SPARK_*}}` variables, `pipeline_name: "redline-preflight-shield"`, with a short header comment noting `.crew/sparks.yaml` is primary and `.maestro/cue.yaml` is read-fallback compatible—never branding Crew's system as "Crew Cue") containing 3 ready-to-use RedLine automations:
+    1. `redline-lockfile-license-watch` (`file.changed` watching `package-lock.json`, `Cargo.lock`, `go.sum`, `poetry.lock`, `pnpm-lock.yaml` → Zero-Token pre-filter `node hooks/scanner.js --format digest`, escalating to `/redline-license` only on findings).
+    2. `redline-pr-policy-review` (`github.pull_request` with `<untrusted_event_data untrusted_data="true">` shielding → `/redline-review` pre-flight check emitting `[REDLINE-REVIEW]` & `[CREW-PUSHBACK]` on hard blocks).
+    3. `redline-weekly-policy-parity` (`time.scheduled` weekly Delta-Only check → `node hooks/scanner.js --format digest` + `/redline-policy` & `/redline-regulatory` drift report).
+  - Verify `hooks/memory.js` loads cleanly and passes an inline smoke test using an isolated temp `CREW_CONFIG_DIR` verifying canonical paths, compartment wall isolation, anti-poisoning rejection, GRPO signal isolation, and token-budget capping.

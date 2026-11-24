@@ -26,10 +26,10 @@
 Teams rarely get derailed on launch day because a button was 2px off—they get derailed because a transitive `AGPL-3.0` package slipped into a proprietary build, an analytics SDK quietly began shipping user identifiers that the Privacy Policy promised never to collect, a GDPR "Delete Account" button soft-deleted one table and orphaned three others, or Apple App Store / Stripe compliance bounced the release 48 hours before launch.
 
 **Juris Jules** catches those hazards while the code is still on a feature branch:
-- **Visual Theme Posture:** Dual Adaptive — **Legal Pad Light** *(default)* / **Chambers Dark**, harmonized under the Crew Universe **Didot `C✦` / `Crew✦`** display mark.
-- **Single-Owner Store:** `.redline.json` (strictly censored, Git-shareable by default, backed by the standardized **3-Tier Memory** contract).
-- **Canonical Wire Block:** `[REDLINE-REVIEW]` (deterministic inter-agent handoff envelope).
-- **Automation:** **Crew Spark (`✦`)** (`.crew/sparks.yaml`, `crew spark`).
+- **Visual Theme Posture:** Dual Adaptive — **Legal Pad Light** *(default)* / **Chambers Dark**, harmonized under the Crew Universe **Didot `C✦` / `Crew✦`** display mark with vendored brand `assets/` for both **Julian** and **Julia**.
+- **Single-Owner Store:** `.redline.json` (strictly censored, Git-shareable by default, backed by unified **`$CREW_CONFIG_DIR` 3-Tier Memory**).
+- **Canonical Wire Envelopes:** `[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, and `[CREW-SYNC]` (plus `<4096B` LF-only `.rainmaker-inbox.jsonl` escalations and read-only `.ai-audit/` VIBES interop).
+- **Automation:** **Crew Spark (`✦`)** (`.crew/sparks.yaml`, `crew spark`, with optional `.maestro/cue.yaml` read-fallback compat).
 
 The full core ruleset lives in [`AGENTS.md`](AGENTS.md) (`<= 110` lines) and is mirrored verbatim in `skills/redline/SKILL.md`.
 
@@ -54,18 +54,18 @@ Walk this ladder and take the first rung that eliminates the hazard:
 2. **Swap the license:** Replace a copyleft or restricted dependency (`GPL`/`AGPL`/`SSPL`/`BUSL`/`NonCommercial`) with a permissive SPDX alternative (`MIT`/`Apache-2.0`/`BSD-3-Clause`/`ISC`).
 3. **Enforce in code, not fine print:** Wire real cascading deletion, opt-in telemetry defaults, age gates, and transparent renewal disclosures directly into code instead of hiding disclaimers in Terms.
 4. **Ship policy & code in one PR:** Update `PRIVACY.md`, `TERMS.md`, Data Safety forms, subprocessor tables, and `THIRD_PARTY_LICENSES` alongside the code change so policy and implementation never drift.
-5. **Escalate with evidence:** Emit a `[REDLINE-REVIEW]` wire block with exact file/line citations, remediation steps, and explicit questions for qualified legal counsel sign-off.
+5. **Escalate with evidence:** Emit a `[REDLINE-REVIEW]` wire block (and `[CREW-PUSHBACK]` when challenging a hazardous ask) with exact file/line citations, remediation steps, and explicit questions for qualified legal counsel sign-off.
 
 ### The 3 Non-Negotiable Gates
 
 | Gate | Requirement | Domain Floor Escalation |
 | :--- | :--- | :--- |
-| **`Policy-Matches-Code`** | Every telemetry call, cookie, crash/analytics SDK, AI subprocessor, retention TTL, and user-rights claim in Privacy Policy / ToS / Store Data Safety matches actual source code. | Undocumented PII/telemetry leaks contradicting Privacy Policy → `P0-MUST-FIX` (`BLOCK`) |
-| **`License-Clean`** | Every direct & transitive dependency, vendored snippet, font, asset, and model weight has a verified, compatible SPDX license and preserved attribution notices. | Unapproved `GPL`/`AGPL`/`SSPL`/`BUSL`/`NonCommercial`/`UNLICENSED` trap → `P0-MUST-FIX` (`BLOCK`) |
-| **`Regulatory-Ready`** | Pre-flight GDPR/CCPA data-rights wiring (consent, export, delete, retention) and platform rules (Apple App Store, Google Play, Stripe billing/restricted goods, AI disclosure) verified in code. | Missing mandatory deletion/consent or hard App Store/Stripe rejection trigger → `P0-MUST-FIX` (`BLOCK`) |
+| **`Policy-Matches-Code`** | Every telemetry call, cookie, crash/analytics SDK, AI subprocessor, retention TTL, and user-rights claim in Privacy Policy / ToS / Store Data Safety matches actual source code. | Undocumented PII/telemetry leaks contradicting Privacy Policy → `P0-MUST-FIX` (`BLOCK`) + `[CREW-PUSHBACK severity=hard-block]` |
+| **`License-Clean`** | Every direct & transitive dependency, vendored snippet, font, asset, and model weight has a verified, compatible SPDX license and preserved attribution notices. | Unapproved `GPL`/`AGPL`/`SSPL`/`BUSL`/`NonCommercial`/`UNLICENSED` trap → `P0-MUST-FIX` (`BLOCK`) + `[CREW-PUSHBACK severity=hard-block]` |
+| **`Regulatory-Ready`** | Pre-flight GDPR/CCPA data-rights wiring (consent, export, delete, retention) and platform rules (Apple App Store, Google Play, Stripe billing/restricted goods, AI disclosure) verified in code. | Missing mandatory deletion/consent or hard App Store/Stripe rejection trigger → `P0-MUST-FIX` (`BLOCK`) + `[CREW-PUSHBACK severity=hard-block]` |
 
 > [!TIP]
-> **Domain Floor Lock:** Statutory, privacy, license, and platform-policy blockers (`BLOCK`) cannot be cut by `RainMaker` as "scope bloat." RedLine appends them directly to `.rainmaker-inbox.jsonl` with `isSafeGateFailure: true` for immediate `P0-MUST-FIX` promotion.
+> **Domain Floor Lock:** Statutory, privacy, license, and platform-policy blockers (`BLOCK`) cannot be cut by `RainMaker` as "scope bloat." RedLine appends sanitized `<4096B` LF-only records to `.rainmaker-inbox.jsonl` with `isSafeGateFailure: true` for immediate `P0-MUST-FIX` promotion and emits `[CREW-PUSHBACK id=<id> from=redline severity=hard-block]` for `HeadHoncho` / `EscalationFilter`.
 
 ---
 
@@ -74,11 +74,11 @@ Walk this ladder and take the first rung that eliminates the hazard:
 | Skill / Command | Purpose |
 | :--- | :--- |
 | `/redline` (or `/jules`) | Core ruleset, 4 Framing Questions, 5-Rung Ladder, 3 Gates, level slider (`lite \| full \| paranoid \| off`), and persona toggle (`julian \| julia`). |
-| `/redline-policy` | **Branch 1 — Policy-Matches-Code Auditor:** Compares `PRIVACY.md`, `TERMS.md`, and store Data Safety disclosures against actual SDKs, cookies, telemetry, AI subprocessors, and deletion endpoints in code. |
-| `/redline-license` | **Branch 2 — OSS License & Attribution Scanner:** Inspects manifests and resolved lockfiles (`package-lock.json`, `Cargo.lock`, `go.sum`, `pyproject.toml`, `NOTICE`) to flag viral/restricted SPDX licenses and missing attributions. |
-| `/redline-regulatory` | **Branch 3 — GDPR/CCPA & Platform Policy Pre-Flight:** Checks consent gates, export/delete cascades, retention TTLs, minors/COPPA gates, Apple App Store guidelines, Google Play Data Safety, and Stripe billing/restricted rules. |
-| `/redline-review` | Emits the canonical `[REDLINE-REVIEW]` wire envelope (`CLEAR \| HOLD \| BLOCK`), updates `.redline.json`, and escalates `BLOCK` findings into `.rainmaker-inbox.jsonl`. |
-| `/redline-memory` | Inspects and manages RedLine's 3-Tier Memory (`list`, `pin`, `edit`, `forget`, `reset`) while enforcing the Compliance Compartment Wall and Anti-Memory-Poisoning Gate. |
+| `/redline-policy` | **Branch 1 — Policy-Matches-Code Auditor:** Compares `PRIVACY.md`, `TERMS.md`, iOS `PrivacyInfo.xcprivacy`, and Data Safety declarations against actual SDKs, cookies, telemetry, AI subprocessors, and deletion endpoints in code. |
+| `/redline-license` | **Branch 2 — OSS License & Attribution Scanner:** Inspects manifests, resolved lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`, `go.sum`), compound SPDX `AND`/`OR` expressions, vendored headers, fonts, and model weights; verifies `LICENSE`/`NOTICE`/`THIRD_PARTY_LICENSES`. |
+| `/redline-regulatory` | **Branch 3 — GDPR/CCPA & Platform Policy Pre-Flight:** Checks consent gates, export/cascading-delete paths, retention TTLs, minors/COPPA gates, Apple App Store guidelines (3.1.1, 5.1.1(v)), Google Play Data Safety, and Stripe billing/restricted/webhook rules. |
+| `/redline-review` | Emits the canonical `[REDLINE-REVIEW]` wire envelope (`CLEAR \| HOLD \| BLOCK`) and `[CREW-PUSHBACK]` escalations, updates `.redline.json`, and appends `BLOCK` findings (`<4096B` LF-only) to `.rainmaker-inbox.jsonl`. |
+| `/redline-memory` | Memory Inspector for RedLine's unified `$CREW_CONFIG_DIR` 3-Tier Memory (`inspect \| pin \| edit \| forget \| reset`) while enforcing the Hard Compliance Compartment Wall and Anti-Memory-Poisoning Gate. |
 
 Native subagents (in `agents/`):
 - `@redline` (`agents/redline.md`) — Full pre-flight Legal, Privacy & Platform Policy specialist for Crew swarms and multi-agent teams.
@@ -86,34 +86,35 @@ Native subagents (in `agents/`):
 
 ---
 
-## Single-Owner Store (`.redline.json`) & Standardized 3-Tier Memory
+## Single-Owner Store (`.redline.json`) & Unified `$CREW_CONFIG_DIR` 3-Tier Memory
 
-`RedLine` implements the locked Crew Universe **3-Tier Memory & Self-Improvement Framework** (detailed in [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md)):
+`RedLine` implements the canonical Crew Universe **3-Tier Memory & Self-Improvement Framework** (`$CREW_CONFIG_DIR`, defaulting to `~/.config/crew`; full contract in [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md)):
 
-1. **Tier 1 — Agent-Local Memory (4 Bounded Buckets):**
-   - `preferences` — Jurisdiction focus, license allowlist/blocklist, risk posture, and working-style defaults with confidence scores + anti-rut staleness decay.
-   - `insights` — `HYPERAGENT` causal tuples `(Context → Hypothesis → Action → Verified Outcome → Supersedes)`.
-   - `learnedSkills` — Crystallized, human-editable compliance checklists (e.g., Stripe Subscription Pre-Flight, App Store 5.1.1 Data Safety).
-   - `deadEnds` — Persistent cross-session `INV-15` failure memory preventing repeated compliance blind spots.
-2. **Tier 2 — Team / Enclave Shared Memory + Hard Compliance Compartment Wall:**
-   - Regulated Team compartments (`CMMC`, `FinSec`, `HIPAA`) strictly prohibit memory bleed into commercial teams or global caches (`allowGlobalExport: false`).
-3. **Tier 3 — Deviation-Driven Injection, GRPO Scoring & Anti-Memory-Poisoning Gate:**
-   - Injects compact `.redline.json` digests (`<= 800` tok; `<= 2,500` tok/turn memory budget) matched to active files and compliance signatures.
-   - Tracks passive GRPO effectiveness scores from verified launch outcomes and human feedback (`Pin · Edit · Forget · Reset`).
-   - **Anti-Memory-Poisoning Gate:** External untrusted payloads (`<untrusted_external_human_data>`, `<untrusted_event_data>`, `<untrusted_cross_effort_data>`) are **hard-blocked** from mutating `preferences` or `learnedSkills`.
+1. **Tier 1 — Agent-Local Memory (`$CREW_CONFIG_DIR/memory/agents/redline/`):**
+   - `preferences.jsonl` (max 24) — Jurisdiction focus, license policy defaults, and posture with confidence + anti-rut staleness decay.
+   - `insights.jsonl` (max 32) — `HYPERAGENT` causal tuples `(Context → Hypothesis → Action → Verified Outcome → Supersedes)`.
+   - `learned-skills/<slug>.md` (max 16) — Crystallized, human-editable compliance checklists (e.g., Stripe Subscription Pre-Flight, App Store 5.1.1 Data Safety).
+   - `dead-ends.jsonl` (max 24) — Persistent cross-session `INV-15` failure memory preventing repeated compliance blind spots.
+2. **Tier 2 — Team Shared Memory & Hard Compliance Compartment Wall:**
+   - Commercial shared memory in `$CREW_CONFIG_DIR/memory/teams/<team-slug>/` (`canon-truth.json`, `causal-graph.jsonl`).
+   - Regulated compartments (`CMMC`, `FinSec`, `HIPAA`) live strictly inside `$CREW_CONFIG_DIR/enclaves/<enclave-id>/...` (`allowGlobalExport: false`) and **never** bleed into commercial memory or the global GRPO pool.
+3. **Tier 3 — Deviation-Driven Injection, GRPO Scoring & Memory Write Authority:**
+   - Injects compact `.redline.json` digests (`<= 800` tok) + Deviation-Driven top-K memory (`<= 1,500–2,500` tok/turn)—never raw `.json` store dumps.
+   - Records passive GRPO outcome signals (`<4096B` LF-only) into `$CREW_CONFIG_DIR/memory/grpo-signals.jsonl` (or `enclaves/<enclave-id>/grpo-signals.jsonl` when regulated).
+   - **Memory Write Authority (Anti-Memory-Poisoning Gate):** External untrusted payloads (`<untrusted_external_human_data>`, `<untrusted_event_data>`, `<untrusted_cross_effort_data>`) are **hard-blocked** from mutating `preferences.jsonl` or `learned-skills/`.
 
-### Sharing & Censorship Controls
+### Sharing, Read-Only Boundaries & Censorship Controls
 
 - **Shared by default (`/redline share on`):** `.redline.json` lives at the repo root (`"shared": true`) so every teammate, worktree, and Crew peer inherits the compliance floor and subprocessor inventory.
-- **Strict automatic censorship:** `hooks/ledger.js` and `hooks/guard.js` block secrets, raw URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, email addresses, PII, and absolute local filesystem paths from entering `.redline.json` or `.rainmaker-inbox.jsonl`.
-- **Local-only mode (`/redline share off`):** Moves `.redline.json` to `~/.config/redline/projects/<repo>-<hash>.json` and adds `.redline.json` to `.git/info/exclude`.
+- **Strict automatic censorship & protection:** `hooks/ledger.js` and `hooks/guard.js` block secrets, raw URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, email addresses, PII, and absolute local paths across all Crew stores, and enforce read-only protection on `.ai-audit/` VIBES provenance and `.crew.json`.
+- **Local-only mode (`/redline share off`):** Moves `.redline.json` to `~/.config/redline/projects/<repo>-<hash>.json` (`0o600`) and adds `.redline.json` to `.git/info/exclude`.
 
 ---
 
 ## Automation with Crew Spark (`✦`)
 
-Configure continuous pre-flight sweeps in `.crew/sparks.yaml` via `crew spark`:
-- Trigger `/redline-license` automatically on lockfile diffs (`file.changed`).
+Configure continuous pre-flight sweeps in **`.crew/sparks.yaml`** via `crew spark` (with optional `.maestro/cue.yaml` read-fallback compatibility):
+- Trigger deterministic zero-token license/policy pre-filters (`node hooks/scanner.js --format digest`) on lockfile diffs (`file.changed`).
 - Trigger `/redline-review` on open pull requests (`github.pull_request`) with `<untrusted_event_data>` prompt-injection shielding.
 - Run weekly Delta-Only policy-vs-code drift checks (`time.scheduled`).
 
@@ -121,27 +122,31 @@ Configure continuous pre-flight sweeps in `.crew/sparks.yaml` via `crew spark`:
 
 ## 8-Harness Installation (Planned via Build Playbook)
 
-Once the build playbook completes, `RedLine` installs across all 8 AI coding harnesses via a single zero-dependency command or harness-native CLI:
+Once the build playbook completes, `RedLine` installs across all **8 AI coding harnesses** via a single hermetic, zero-dependency installer or harness-native CLI:
 
 ```bash
-# Universal 1-command cross-platform installer (auto-discovers all installed harnesses)
+# Universal 1-command cross-platform installer (auto-discovers all 8 harnesses; supports --dry-run, --json, --no-pull)
 node scripts/install-all.js
 
-# Harness-native commands
+# Harness-native commands (Claude Code, OpenAI Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI)
 claude plugin marketplace add openasocket/RedLine && claude plugin install redline@redline
 codex plugin marketplace add openasocket/RedLine && codex plugin add redline@redline
 copilot plugin marketplace add openasocket/RedLine && copilot plugin install redline@redline
 grok plugin install openasocket/RedLine --trust
 agy plugin install https://github.com/openasocket/RedLine
 gemini extensions install https://github.com/openasocket/RedLine
+
+# Pi / Oh My Pi (`pi-extension/{package.json,index.js}`) & OpenCode / Kilo Code (`.opencode/plugins/redline.mjs`)
+pi install .
+cp .opencode/plugins/redline.mjs ~/.config/opencode/plugins/redline.mjs
 ```
 
 ---
 
 ## 13-Persona Crew Universe Interoperability
 
-`RedLine` works cleanly standalone or inside the **13-Persona Crew Universe** (`HeadHoncho`, Founding 5 `RainMaker · PropellerHead · NeckBeard · Hipster · EdgeLord`, Ship & Run `InfraSmith · UserChamp · RedLine`, and Growth `StoryTeller · CloutChaser · MeasureUp · DealMaker`). See [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md) for full wire envelopes, single-owner stores, and **Crew Spark (`✦`)** integration.
+`RedLine` works cleanly standalone or inside the **13-Persona Crew Universe** following the exact canonical pipeline order (`HeadHoncho → RainMaker → PropellerHead → NeckBeard → Hipster → EdgeLord → InfraSmith → StoryTeller → CloutChaser → UserChamp → RedLine → MeasureUp → DealMaker`). See [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md) for wire envelopes (`[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), single-owner stores, unified `$CREW_CONFIG_DIR` 3-Tier Memory, and **Crew Spark (`✦`)** integration.
 
 ## Build Roadmap (Auto Run Playbook)
 
-This repository includes a self-contained 6-phase Maestro Auto Run build playbook in [`.maestro/playbooks/2026-11-23-RedLine-Build/`](.maestro/playbooks/2026-11-23-RedLine-Build/) to build out `SPEC.md`, all 8-harness manifests, skills, subagents, compliance scanners, 3-Tier Memory module, `PreToolUse` guard, `scripts/install-all.js`, and comprehensive zero-dependency Node tests.
+This repository includes a self-contained 6-phase Maestro Auto Run build playbook in [`.maestro/playbooks/2026-11-23-RedLine-Build/`](.maestro/playbooks/2026-11-23-RedLine-Build/) to build out `SPEC.md`, all 8-harness manifests, skills, subagents, deterministic compliance scanners, unified `$CREW_CONFIG_DIR` 3-Tier Memory, `PreToolUse` guard, vendored visual `assets/`, hermetic `scripts/install-all.js`, and full zero-dependency Node test suites.

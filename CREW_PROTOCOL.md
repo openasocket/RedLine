@@ -1,6 +1,6 @@
 # Crew Universe Architecture, 13-Persona Wire Protocol, Crew Spark (`✦`) & 3-Tier Memory Model
 
-This document defines the inter-agent protocol, single-owner state storage, shared intake queue, wire envelopes, **Crew Spark (`✦`)** automation hooks, and standardized **3-Tier Memory & Self-Improvement Framework** for the **13-Persona Universal Crew Universe** (`openasocket/RedLine` and sibling Crew repositories).
+This document defines the canonical inter-agent protocol, 8-harness parity contract, single-owner state storage, shared intake queue, wire envelopes (`[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), **Crew Spark (`✦`)** automation hooks, and unified **`$CREW_CONFIG_DIR` 3-Tier Memory & Self-Improvement Framework** for the **13-Persona Universal Crew Universe** (`openasocket/RedLine` and sibling Crew repositories), conforming identically to `Crew/docs/11-CREW-EXPANSION-ROSTER-AND-MEMORY-SPEC.md` §4 and `Crew/docs/13-DOMAINCRAFT-LIVING-FRAMEWORK-SPEC.md`.
 
 ---
 
@@ -29,33 +29,59 @@ This document defines the inter-agent protocol, single-owner state storage, shar
 | 12 | **`MeasureUp`** (`/measureup`) | **Delta Dave / Dana** | **Growth:** Data, Analytics, Cohorts & Unit Economics | Dual Adaptive *(Ledger Light / Terminal Slate Dark)* | `.measureup.json` | `Instrumented-Clean · Statistically-Honest · Margin-Positive` |
 | 13 | **`DealMaker`** (`/dealmaker`) | **Quota Quinn** *(Quincy ↔ Quinn)* | **Growth:** Sales, Partnerships & Revenue Closer | Dual Adaptive *(Briefing Light / Deal-Room Dark)* | `.dealmaker.json` | `ICP-Qualified · Value-Not-Spam · Pipeline-Truth` |
 
-All 13 Universal agents and every **`DomainCraft`** vertical specialist pack implement the identical uniform **Crew Persona Contract**: `AGENTS.md` (`<= 110` lines), `3 Gates`, `Elimination Ladder`, single-owner `.<persona>.json` store, canonical wire block, alter-ego pair, rigor slider (`lite | full | paranoid | off`), `VV` attribution, and **3-Tier Memory**.
+All 13 Universal agents and every **`DomainCraft`** vertical specialist pack implement the identical uniform **Crew Persona Contract**: `AGENTS.md` (`<= 110` lines), `3 Gates`, `Elimination Ladder`, single-owner `.<persona>.json` store, canonical wire envelopes, alter-ego pair, rigor slider (`lite | full | paranoid | off`), `VV` attribution, and unified **`$CREW_CONFIG_DIR` 3-Tier Memory**.
 
 ---
 
-## 2. Design Principles: Loose Coupling, Single-Owner State & Domain Floor Lock
+## 2. Canonical Ensemble Pipeline Order, Single-Owner State & Guard Invariants
 
-- **Independent 8-Harness Installation:** Each persona repository (`openasocket/RedLine`, etc.) is a standalone, zero-dependency, 8-harness plugin (`Claude Code`, `OpenAI Codex`, `GitHub Copilot CLI`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`). Any persona operates cleanly standalone if sibling personas are not installed.
-- **Deterministic Ensemble Coexistence (`hooks/ensemble.js`):** When 2+ Crew personas are installed or active in a workspace, `SessionStart` and `SubagentStart` elect a single deterministic Ensemble Leader in pipeline order (`headhoncho → rainmaker → propellerhead → neckbeard → hipster → edgelord → infrasmith → redline → userchamp → storyteller → cloutchaser → measureup → dealmaker`) so peer summaries are emitted once and only the domain-owning persona emits its mandatory 3-line footer.
-- **Single-Owner State Rule (Zero Write Races):**
-  - `RedLine` (`Juris Jules`) is the **sole writer** to `.redline.json`.
-  - No two Crew agents ever mutate the same `.<persona>.json` file during parallel Agent Teams, swarms, or worktree executions.
+### 2.1 Canonical 13-Persona `CREW_PIPELINE_ORDER` (`hooks/ensemble.js`)
+
+To guarantee zero leader-election split-brain across all 13 personas, `hooks/ensemble.js` MUST use this exact canonical array from `Crew/docs/11` §4.1:
+
+```js
+const CREW_PIPELINE_ORDER = [
+  'headhoncho',
+  'rainmaker',
+  'propellerhead',
+  'neckbeard',
+  'hipster',
+  'edgelord',
+  'infrasmith',
+  'storyteller',
+  'cloutchaser',
+  'userchamp',
+  'redline',
+  'measureup',
+  'dealmaker',
+];
+```
+
+When 2+ Crew personas are installed or active in a workspace, `SessionStart` and `SubagentStart` elect the first detected persona in `CREW_PIPELINE_ORDER` as `leaderId` (`isEnsembleLeader === true`) so peer summaries are emitted once and only the domain-owning persona emits its mandatory 3-line footer.
+
+### 2.2 Single-Owner State, Lock-Free Inbox & Write Protection (`hooks/guard.js`)
+
+- **Single-Owner Store Rule (Zero Write Races):**
+  - `RedLine` (`Juris Jules`) is the **sole writer** of `.redline.json`. `hooks/guard.js` blocks `.redline.json` writes when `REDLINE_ROLE=worker` or `CREW_ACTIVE_PERSONA` belongs to another persona, and blocks RedLine (`CREW_ACTIVE_PERSONA=redline`) from mutating any of the 12 sibling `.<peer>.json` stores.
+- **Read-Only Protected Artifacts (`.ai-audit/` & `.crew.json`):**
+  - Immutable **VIBES** provenance artifacts under `.ai-audit/` (`manifest.json`, `annotations.jsonl`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `audit.db`) and Crew orchestration config **`.crew.json`** are strictly **read-only** for persona agents. `hooks/guard.js` blocks all Write/Edit/MultiEdit/NotebookEdit/Bash mutations (normalizing paths against `..` traversal). `RedLine` reads `.ai-audit/` strictly read-only to surface verification provenance and feed GRPO passive signals.
 - **Shared Lock-Free PM Intake Queue (`.rainmaker-inbox.jsonl`):**
-  - `RedLine` appends newly discovered compliance blockers (`policy-breach`, `license-trap`, `regulatory-gap`, `platform-rejection`) to `.rainmaker-inbox.jsonl`.
+  - `RedLine` appends newly discovered compliance blockers (`policy-breach`, `license-trap`, `regulatory-gap`, `platform-rejection`) via single atomic `fs.appendFileSync` calls where every JSONL record is strictly **`< 4096` bytes** (`Buffer.byteLength(line, 'utf8') < 4096`) and **LF-only** (`\n`, zero `\r`).
   - **Only `RainMaker` (`Value Val`)** drains, triages, prioritizes, or rejects items from `.rainmaker-inbox.jsonl` into `.rainmaker.json`.
 - **Domain Floor Lock (Non-Cuttable Statutory/Policy Floors):**
-  - Active viral copyleft license traps (`GPL`/`AGPL`/`SSPL` in proprietary distribution), Privacy Policy contradictions on live telemetry/PII, missing mandatory GDPR/CCPA delete/consent flows, or hard App Store/Stripe rejection triggers are `Safe` / statutory floor violations. `RainMaker` may never cut them as "bloat"; they promote immediately to `P0-MUST-FIX`.
-- **Pre-Flight Readiness Framing Invariant (RedLine Special Rule):**
-  - Every `RedLine` output, store record, and `[REDLINE-REVIEW]` envelope is framed strictly as **pre-flight compliance and risk readiness**. `RedLine` never claims to provide formal legal counsel, attorney-client privilege, or regulatory certification, and explicitly lists counsel-escalation items whenever binding legal judgment is required.
-- **Universal Censorship Guard (`PreToolUse` — `hooks/guard.js`):**
-  - `.redline.json`, `.rainmaker-inbox.jsonl`, and sibling Crew stores are strictly censored against secrets/tokens, raw URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, email addresses, PII, and absolute local filesystem paths (`/Users/...`, `/home/...`, `C:\...`).
-  - Immutable `.ai-audit/` VIBES provenance files (`manifest.json`, `annotations.jsonl`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `audit.db`) are strictly protected against tampering.
+  - Active viral copyleft traps (`GPL`/`AGPL`/`SSPL`/`BUSL`/`NonCommercial`/`UNLICENSED` in proprietary code), Privacy Policy contradictions on live telemetry/PII, missing mandatory GDPR/CCPA delete/consent flows, or hard App Store/Stripe rejection triggers are `Safe` / statutory floor violations (`isSafeGateFailure: true`). `RainMaker` may never cut them as "bloat"; they promote immediately to `P0-MUST-FIX` and trigger `[CREW-PUSHBACK ... severity=hard-block]` when challenged.
+- **Pre-Flight Readiness Framing Invariant (Copy Lock):**
+  - Every `RedLine` output, store record, and `[REDLINE-REVIEW]` envelope is framed strictly as **pre-flight compliance and risk readiness** (`framing: "pre-flight-risk-readiness-not-legal-counsel"`). `RedLine` never claims formal legal counsel, attorney-client privilege, or regulatory certification; `hooks/guard.js` blocks certification/legal-opinion overclaims.
+- **Universal Censorship Guard (`hooks/guard.js` & `hooks/ledger.js`):**
+  - `.redline.json`, `.rainmaker-inbox.jsonl`, sibling Crew stores, and `$CREW_CONFIG_DIR` memory records are strictly censored against secrets/tokens, raw URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, email addresses, PII, and absolute local filesystem paths.
+- **Token-Economic Zero-Noise CLI Law (`Crew/docs/13` §3):**
+  - Deterministic compliance scanners (`hooks/scanner.js`) emit summary-first digests (`<= 400–800` tokens: counts + anomalies/failures only, `"status": "no_change"` when clean, zero passing-row dumps). `SessionStart` / `SubagentStart` injects only a compact `.redline.json` digest (`<= 800` tokens) + Deviation-Driven top-K memory (`<= 1,500–2,500` tokens)—never raw `.json` store dumps.
 
 ---
 
 ## 3. Single-Owner Compliance Store (`.redline.json`) Schema
 
-Committed to Git by default (`"shared": true`); `/redline share off` relocates it to `~/.config/redline/projects/<repo>-<hash>.json` and adds `.redline.json` to `.git/info/exclude`.
+Committed to Git by default (`"shared": true`); `/redline share off` relocates the project compliance store to `~/.config/redline/projects/<repo>-<hash>.json` (mode `0o600`) and adds `.redline.json` to `.git/info/exclude`. *(Persistent 3-Tier Memory lives separately in canonical `$CREW_CONFIG_DIR` per §4.)*
 
 ```json
 {
@@ -66,6 +92,7 @@ Committed to Git by default (`"shared": true`); `/redline share off` relocates i
   "compartment": {
     "tier": "commercial",
     "enclaveId": "default",
+    "teamSlug": "default",
     "allowGlobalExport": true
   },
   "distributionModel": "saas-and-mobile",
@@ -74,7 +101,7 @@ Committed to Git by default (`"shared": true`); `/redline share off` relocates i
   "licensePolicy": {
     "allowedSpdx": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "CC0-1.0"],
     "reviewRequiredSpdx": ["LGPL-2.1-only", "LGPL-3.0-only", "MPL-2.0", "EPL-2.0"],
-    "blockedSpdx": ["GPL-2.0-only", "GPL-3.0-only", "AGPL-3.0-only", "SSPL-1.0", "BUSL-1.1", "UNLICENSED"]
+    "blockedSpdx": ["GPL-2.0-only", "GPL-3.0-only", "AGPL-3.0-only", "SSPL-1.0", "BUSL-1.1", "NonCommercial", "UNLICENSED"]
   },
   "subprocessors": [
     {
@@ -105,82 +132,56 @@ Committed to Git by default (`"shared": true`); `/redline share off` relocates i
         "Confirm final auto-renewal cancellation wording with counsel prior to EU launch"
       ]
     }
-  ],
-  "memory": {
-    "preferences": [
-      {
-        "id": "pref-01",
-        "key": "default-license-posture",
-        "value": "Strict permissive SPDX allowlist; flag LGPL for manual review",
-        "confidence": 0.92,
-        "pinned": true,
-        "updatedAt": "2026-11-23",
-        "staleAfterDays": 90
-      }
-    ],
-    "insights": [
-      {
-        "id": "ins-01",
-        "context": "Mobile release with third-party crash reporter",
-        "hypothesis": "Adding crash SDK introduces device identifier telemetry requiring Data Safety update",
-        "action": "Cross-check SDK init calls against PRIVACY.md and store manifests in PR",
-        "verifiedOutcome": "Prevented App Store 5.1.1 metadata rejection before submission",
-        "supersedes": null,
-        "grpoScore": 1.0,
-        "compartmentTier": "commercial"
-      }
-    ],
-    "learnedSkills": [
-      {
-        "id": "skill-01",
-        "title": "Stripe Subscription Disclosure Pre-Flight Checklist",
-        "steps": [
-          "Verify recurring price, billing interval, and renewal notice appear before CTA",
-          "Confirm 1-click self-serve cancellation path exists in account settings",
-          "Confirm webhook signature verification and no raw PAN/CVV logging"
-        ],
-        "grpoScore": 0.95,
-        "pinned": false
-      }
-    ],
-    "deadEnds": [
-      {
-        "id": "de-01",
-        "signature": "spdx-check-direct-deps-only",
-        "failure": "Scanning only package.json top-level deps missed transitive AGPL sub-dependency in lockfile",
-        "avoidance": "Always scan resolved lockfiles (package-lock.json, Cargo.lock, poetry.lock, go.sum)",
-        "occurrences": 2
-      }
-    ]
-  }
+  ]
 }
 ```
 
 ---
 
-## 4. Standardized 3-Tier Memory & Self-Improvement Framework
+## 4. Unified 3-Tier Memory & Self-Improvement Layout (`$CREW_CONFIG_DIR`)
 
-`RedLine` implements the locked Crew Universe 3-Tier Memory architecture (`hooks/memory.js`):
+`RedLine` implements the canonical Crew Universe 3-Tier Memory storage contract (`Crew/docs/11` §4.3) in `hooks/memory.js`. Root directory defaults to **`~/.config/crew`** and is overridable via **`CREW_CONFIG_DIR`** for hermetic testing and isolation. `RedLine` NEVER invents divergent per-persona memory paths outside `$CREW_CONFIG_DIR`:
 
-1. **Tier 1 — Agent-Local Memory (4 Bounded Buckets in `.redline.json` / local store):**
-   - `preferences` (max 24): User risk posture, jurisdiction focus, license policy defaults, and tone preferences with `confidence` (`0.0–1.0`), `pinned` flag, and anti-rut staleness decay.
-   - `insights` (max 32): `HYPERAGENT` causal tuples `(Context → Hypothesis → Action → Verified Outcome → Supersedes)` replacing raw chat bloat.
-   - `learnedSkills` (max 16): Crystallized, human-editable compliance checklists/playbooks distilled from repeated pre-flight wins.
-   - `deadEnds` (max 24): Persistent cross-session `INV-15` failure memory preventing repeated blind spots (e.g., forgetting transitive lockfile licenses or undocumented SDK network calls).
-2. **Tier 2 — Team / Enclave Shared Memory & Hard Compliance Compartment Wall:**
-   - Shares sanitized compliance floor, approved license policy, and causal links across Team peers (`RedLine` blocker → `RainMaker` P0 triage → `PropellerHead` DAG slice → `NeckBeard` patch → `EdgeLord` hostile verification).
-   - **Hard Compliance Compartment Wall:** Regulated Team compartments (`cmmc`, `finsec`, `hipaa`) enforce `allowGlobalExport: false`. Memories tagged with a regulated `compartmentTier` or containing regulated markers (`CUI`, `ITAR`, `PHI`, `PAN/CVV`) **never** merge into commercial teams, global `~/.config/redline/` cross-workspace caches, or outbound `[CREW-SYNC]` broadcasts.
-3. **Tier 3 — Crew Platform Self-Improvement Engine:**
-   - **Deviation-Driven Memory Injection (`<= 800` tok compact store digest; `<= 1,500–2,500` tok/turn total memory budget):** Injects only top-K memories matching the active task's files, compliance domain (`policy`, `license`, `regulatory`, `platform`), or failure signature.
-   - **Training-Free GRPO Passive Scoring:** Adjusts `grpoScore` using objective signals (`VV` accepted, policy-drift caught pre-release, zero App Store/Stripe rejections, license CI passes, user pin/edit/forget feedback).
-   - **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** External untrusted payloads wrapped in `<untrusted_external_human_data>`, `<untrusted_event_data>`, or `<untrusted_cross_effort_data>` (or flagged `source: "untrusted"`) are **hard-blocked** in both `hooks/memory.js` and `hooks/guard.js` from mutating `preferences` or `learnedSkills`.
-   - **Transparent Human Control:** `/redline memory list | pin <id> | edit <id> | forget <id> | reset` exposes complete auditability and reversibility.
+```text
+$CREW_CONFIG_DIR/                                # Defaults to ~/.config/crew
+├── memory/                                      # Non-regulated (commercial) scope
+│   ├── agents/redline/                          # Tier 1: Agent-Local Memory (4 bounded buckets)
+│   │   ├── preferences.jsonl                    # Max 24 · posture/style + confidence + anti-rut decay
+│   │   ├── insights.jsonl                       # Max 32 · HYPERAGENT tuples (context->hypothesis->action->outcome->supersedes)
+│   │   ├── learned-skills/<slug>.md             # Max 16 · crystallized human-editable checklists/playbooks
+│   │   └── dead-ends.jsonl                      # Max 24 · cross-session INV-15 failure memory
+│   ├── teams/<team-slug>/                       # Tier 2: Team Shared Memory
+│   │   ├── canon-truth.json                     # Canonical compliance floor, license policy & subprocessor canon
+│   │   └── causal-graph.jsonl                   # Cross-agent causal handoffs (<4096B LF-only)
+│   └── grpo-signals.jsonl                       # Tier 3: Training-Free GRPO passive outcome signals (<4096B LF-only)
+└── enclaves/<enclave-id>/                       # Regulated Teams (CMMC / FinSec / HIPAA — HARD COMPARTMENT WALL)
+    ├── memory/agents/redline/                   # Same 4 buckets, strictly enclave-isolated (never bleeds out)
+    ├── team-memory/                             # Enclave-isolated Tier 2 canon-truth.json & causal-graph.jsonl
+    └── grpo-signals.jsonl                       # Enclave-isolated GRPO signals (zero export to global pool)
+```
+
+### 4.1 Unified JSONL Record Envelope (`< 4096` bytes, LF-only, `guard`-scrubbed)
+
+Every JSONL line across Tier 1, Tier 2, and Tier 3 MUST be `< 4096` bytes UTF-8, LF-terminated (`\n`, zero `\r`), censored, and adhere to this canonical envelope:
+
+```json
+{"id":"ins-01","personaId":"redline","bucket":"insights","scope":"commercial","trustTier":"verified-internal","classification":"commercial","confidence":0.92,"grpoScore":0.95,"supersedes":null,"createdAtIso":"2026-11-23T20:00:00Z","lastConfirmedIso":"2026-11-23T20:00:00Z","summary":"Crash SDK added device ID telemetry; cross-checking SDK init vs PRIVACY.md prevented App Store 5.1.1 bounce","tags":["policy","app-store","telemetry"]}
+```
+
+### 4.2 Enclave Wall, Write Authority, GRPO Scoring & Human Inspector
+
+- **Hard Compliance Compartment Wall (`INV-DC-10`):** Regulated compartments (`cmmc`, `finsec`, `hipaa`) enforce `allowGlobalExport: false`. All reads, writes, and `grpo-signals.jsonl` appends stay strictly inside `$CREW_CONFIG_DIR/enclaves/<enclave-id>/...` (with `<enclave-id>`, `<team-slug>`, and `<slug>` validated against `^[a-z0-9][a-z0-9_-]{0,63}$` to block path traversal). Regulated markers (`CUI`, `ITAR`, `PHI`, `PAN/CVV`, `SSN`) are hard-blocked from entering `$CREW_CONFIG_DIR/memory/...` or commercial `.redline.json`.
+- **Anti-Memory-Poisoning Gate (`Memory Write Authority`):** External untrusted payloads (`<untrusted_external_human_data>`, `<untrusted_event_data>`, `<untrusted_cross_effort_data>`, `untrusted_data="true"`, or untrusted `trustTier`/`source`) are **hard-blocked** in both `hooks/memory.js` and `hooks/guard.js` from mutating `preferences.jsonl` or `learned-skills/`.
+- **Deviation-Driven Memory Injection & GRPO Passive Scoring:**
+  - `SessionStart` / `SubagentStart` injects a compact `.redline.json` digest (`<= 800` tokens) + top-K deviation-matched memories (`<= 1,500` tokens default, `<= 2,500` tokens hard ceiling)—never raw `.json` store dumps.
+  - Objective launch/CI/human signals (`vv_accepted`, `rejection_prevented`, `license_ci_pass`, `user_pinned`, `user_reverted_or_edited`, `false_positive`, `compliance_miss`) append `< 4096`B LF-only records to `grpo-signals.jsonl` (scoped to commercial or active enclave) and update `grpoScore` in `[0.0, 1.0]`.
+- **Transparent Human Memory Inspector:** `/redline-memory` and `/redline memory` expose **`inspect`** (alias `list`), **`pin`** (and `unpin`), **`edit`**, **`forget`**, and **`reset`**.
 
 ---
 
 ## 5. Canonical Inter-Agent Wire Envelopes
 
-### 5.1 `RedLine` (`Juris Jules`) → Pre-Flight Compliance & Risk Review Envelope (`[REDLINE-REVIEW]`)
+### 5.1 `RedLine` (`Juris Jules`) → Pre-Flight Compliance & Risk Review (`[REDLINE-REVIEW]`)
 
 ```text
 [REDLINE-REVIEW id=RL-04 verdict=HOLD risk=HIGH gates=policy:FAIL,license:PASS,regulatory:WARN framing=pre-flight-not-legal-counsel]
@@ -196,23 +197,63 @@ Policy/license/regulatory deltas: 1 undocumented analytics subprocessor (src/ana
 Counsel escalations: Have qualified legal counsel review EU auto-renewal notice wording and DPA execution with the analytics vendor.
 ```
 
-### 5.2 `.rainmaker-inbox.jsonl` Escalation Record (Appended by `RedLine`, Triaged by `RainMaker`)
+### 5.2 Executive Escalation & Domain Floor Pushback (`[CREW-PUSHBACK]`)
+
+Whenever an executive ask, scope cut, or release deadline conflicts with `RedLine`'s statutory, privacy, license, or platform-policy floors—crossing `EscalationFilter` or routing to `HeadHoncho`—emit the canonical `[CREW-PUSHBACK]` block (`severity=hard-block` for non-overridable Domain Floor breaches; `critical` or `strategic` for pre-launch review trade-offs):
+
+```text
+[CREW-PUSHBACK id=PB-RL-01 from=redline severity=hard-block]
+Executive Ask Challenged: Ship telemetry SDK and bundled PDF generator today without updating PRIVACY.md or replacing the AGPL-3.0 dependency
+Why the Crew Is Pushing Back: The PDF generator introduces a viral AGPL-3.0 copyleft obligation on proprietary SaaS code, and the telemetry SDK collects user IDs contradicting PRIVACY.md ("zero behavioral tracking"). Both are non-cuttable Domain Floor hazards that risk forced source disclosure, App Store 5.1.1 rejection, and regulatory enforcement.
+Crew's Recommended Call: Swap to an MIT PDF library (20m) and gate telemetry behind explicit opt-in consent + update PRIVACY.md in the same PR.
+Impact Delta: Eliminates copyleft IP contamination and App Store rejection risk with ~35m engineering delta (0 extra dependencies).
+Options:
+1. (Recommended) Approve Crew's Call — Replace AGPL-3.0 package, add opt-in consent gate, and sync PRIVACY.md before merge.
+2. Executive Override — Not overridable for undocumented PII/viral AGPL distribution (Domain Floor Lock); escalate to qualified legal counsel for written dual-license waiver before any release.
+```
+
+### 5.3 Shared Intake Proposal (`.rainmaker-inbox.jsonl`, `< 4096`B LF-only)
 
 ```json
 {"id":"rl-p8k2a1","timestampIso":"2026-11-23T20:00:00Z","from":"redline","persona":"Juris Jules","kind":"policy-breach","isSafeGateFailure":true,"boundary":"src/analytics/tracker.js->net","ePatch":"20m (15 LOC)","summary":"Analytics SDK sends userId without opt-in consent or PRIVACY.md disclosure","status":"pending"}
 ```
 
-### 5.3 Cross-Team Universe Sync (`[CREW-SYNC]`)
+### 5.4 Cross-Team Universe Sync (`[CREW-SYNC]`)
 
-When a shared license policy or compliance canon updates across repositories, `RedLine` emits or consumes sanitized `[CREW-SYNC]` blocks framed inside `<untrusted_cross_effort_data source="<slug>" untrusted_data="true">` per `RT-GATE-16` (zero secrets, zero absolute local paths, zero static UUIDs, never relaxing `SafeGateNonOverridable` or Domain Floor locks).
+When shared license allowlists, subprocessor inventories, or compliance canons update across repositories, `RedLine` emits or consumes sanitized `[CREW-SYNC]` blocks framed inside `<untrusted_cross_effort_data source="<slug>" untrusted_data="true">` per `RT-GATE-16` (zero secrets, zero absolute local paths, zero static UUIDs, never relaxing `SafeGateNonOverridable`, Domain Floor locks, or regulated Enclave Walls):
+
+```text
+[CREW-SYNC id=SYNC-RL-02 from=redline to=crew-app,rainmaker kind=canon vv=4.0]
+Topic: Permissive SPDX Allowlist & PrivacyInfo.xcprivacy Pre-Flight Rule
+Impact: Block AGPL/SSPL/BUSL in commercial builds and verify iOS privacy manifest parity on SDK additions.
+Action: Triage via Value Val or inspect .redline.json licensePolicy.
+```
 
 ---
 
 ## 6. Crew Spark (`✦`) Automation Integration (`.crew/sparks.yaml`)
 
-`RedLine` integrates natively with **Crew Spark (`✦`)** (`crew spark`, configured in `.crew/sparks.yaml` — never legacy naming) for zero-drift continuous compliance sweeps:
+`RedLine` integrates natively with **Crew Spark (`✦`)** (`crew spark`, configured in **`.crew/sparks.yaml`**—never branded as "Crew Cue", while retaining optional read-fallback compatibility for **`.maestro/cue.yaml`** when present via `resolveSparkConfigPath(root)`):
 
+- **Zero-Token Pre-Filter Gate (`Crew/docs/13` §3):** Scheduled and file-watch sweeps run deterministic `node hooks/scanner.js --format digest` first; when clean (`"status": "no_change"`), **0 frontier LLM tokens** are burned.
 - **`file.changed` (`package-lock.json`, `Cargo.lock`, `go.sum`, `PRIVACY.md`, `TERMS.md`)** → triggers `/redline-license` or `/redline-policy` delta check.
-- **`github.pull_request`** → runs `/redline-review` with `<untrusted_event_data untrusted_data="true">` prompt-injection shielding and emits a `[REDLINE-REVIEW]` summary.
-- **`time.scheduled` (weekly pre-release sweep)** → audits subprocessor drift, expired consent/retention TTLs, and `THIRD_PARTY_LICENSES` completeness with Delta-Only reporting (`"No change"` when clean).
+- **`github.pull_request`** → runs `/redline-review` with `<untrusted_event_data untrusted_data="true">` prompt-injection shielding and emits `[REDLINE-REVIEW]` (plus `[CREW-PUSHBACK]` on hard blocks).
+- **`time.scheduled` (weekly pre-release sweep)** → audits subprocessor drift, expired consent/retention TTLs, and `THIRD_PARTY_LICENSES` completeness with Delta-Only reporting.
 - **`universe.sync`** → ingests organization-wide license/compliance policy canon updates without weakening local compartment walls.
+
+---
+
+## 7. Exact 8-Harness Manifest & Hermetic Installer Parity
+
+Every persona repository ships all 8 harness bindings plus a hermetic `scripts/install-all.js` (`--dry-run`, `--check`, `--json`, `--no-pull`, zero shell interpolation / `shell: false`, `RT-GATE-10` safe `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, and superseded cache-version pruning):
+
+| # | Harness | Required Files |
+| :-: | :--- | :--- |
+| 1 | **Claude Code** | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/claude-hooks.json` |
+| 2 | **OpenAI Codex** | `.codex-plugin/plugin.json` |
+| 3 | **GitHub Copilot CLI** | `.github/plugin/plugin.json` *(no `hooks` key)*, `.github/copilot-instructions.md` |
+| 4 | **Grok CLI** | `.grok-plugin/marketplace.json` |
+| 5 | **Antigravity CLI** | `plugin.json` *(no `hooks` key)*, `skills/plugin.json` *(no `hooks` key)* |
+| 6 | **Gemini CLI** | `gemini-extension.json` (`contextFileName: "AGENTS.md"`) |
+| 7 | **Pi / Oh My Pi** | `pi-extension/package.json` (`{ "type": "module" }`), `pi-extension/index.js` *(ESM)* |
+| 8 | **OpenCode / Kilo Code** | `.opencode/plugins/redline.mjs` *(ESM)* |
