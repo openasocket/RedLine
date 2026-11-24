@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "projectSlug": "redline",
+  "teamGroup": "THE CREW",
+  "role": "persona-plugin",
+  "squad": "ship-and-run",
+  "canonicalAgentName": "RedLine-AntiGravity",
+  "harness": "antigravity",
+  "upstreamDeps": [
+    "crew-app"
+  ],
+  "downstreamSubscribers": [],
+  "canonContracts": [
+    "crew-persona-contract-v1",
+    "crew-wire-protocol-v1",
+    "crew-3-tier-memory-v1",
+    "crew-spark-v1",
+    "brand-typography-didot"
+  ]
+}
