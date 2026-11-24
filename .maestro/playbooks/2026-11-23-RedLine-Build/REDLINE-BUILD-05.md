@@ -4,7 +4,7 @@
 
 Sequential order: Phase 5 of 6 (depends on Phase 3 & Phase 4).
 
-- [ ] Create `hooks/guard.js` (`PreToolUse` compliance, single-owner & anti-tampering guard):
+- [x] Create `hooks/guard.js` (`PreToolUse` compliance, single-owner & anti-tampering guard):
   - In `full` and `paranoid` modes, block:
     1. **Immutable VIBES `.ai-audit/` AND `.crew.json` write-protection:**
        - Block all `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, and `Bash` (`rm`/`mv`/`cp`/`sed -i`/`>`/`tee`/`truncate`/etc.) mutations targeting `.ai-audit/` immutable artifacts (`manifest.json`, `annotations.jsonl`, `audit.db*`, `.session_state.json`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`) OR `.crew.json`, normalizing posix paths first to defeat `..` path traversal (e.g., `sub/../.crew.json`, `sub/../.ai-audit/manifest.json`).
@@ -27,6 +27,7 @@ Sequential order: Phase 5 of 6 (depends on Phase 3 & Phase 4).
   - In `paranoid` mode (or when `REDLINE_STRICT_LICENSES=1`), additionally block:
     - Adding unapproved viral copyleft licenses (`AGPL-3.0`, `GPL-3.0`, `SSPL-1.0`) directly into `package.json` or `.redline.json` `allowedSpdx` without an explicit `reviewOverride`, plus unsafe shell/TLS bypasses (`curl|sh`, `rejectUnauthorized: false`, `chmod 777`, `git commit --no-verify`).
   - Record guard blocks via `recordGuardBlock` and emit standard `emitDeny(reason)`. Respect `REDLINE_GUARD=0` escape hatch.
+  - *Completed:* Created `hooks/guard.js` enforcing read-only `.ai-audit/` VIBES & `.crew.json` protection (POSIX `..` traversal normalization across file tools and Bash commands/redirections/inline scripts), hardcoded secrets & paranoid generic credential blocks, single-owner `.redline.json` and 12 sibling `.<peer>.json` isolation/censorship, `.rainmaker-inbox.jsonl` `<4096B` LF-only validation, `$CREW_CONFIG_DIR` Memory Write Authority & Hard Compliance Compartment Wall, affirmative legal-counsel/certification overclaim blocks, paranoid/`REDLINE_STRICT_LICENSES=1` viral copyleft & unsafe shell/TLS checks, `recordGuardBlock`, `emitDeny`, and `REDLINE_GUARD=0`; verified via isolated assertion suite and piped stdin E2E test.
 
 - [ ] Create `hooks/prompt.js` (`UserPromptSubmit` interactive router):
   - Parse slash/trigger invocations (`/redline`, `/jules`, `/julian`, `/julia`, `$redline`, `@redline`, `/redline-memory`) supporting:
