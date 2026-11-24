@@ -16,7 +16,7 @@ Sequential order: Phase 6 of 6 (final build & verification phase).
   - Update the top of `README.md` to embed a GitHub-adaptive `<picture>` logo (`assets/logo-dark.svg` for `prefers-color-scheme: dark`, `assets/logo.svg` default) cleanly above the title while keeping the verbatim shared pitch intact.
   - *Completed:* Created pure-Node zero-dependency `scripts/build-assets.mjs` (`node:fs`, `node:path`, `node:url`, `node:zlib`), generated and verified all 37 Dual Adaptive Legal Pad Light & Chambers Dark brand assets for Julian & Julia (`favicon.ico`, logos, emblems, badges, seals, PNG icon sizes, and `redline.icns` with valid PNG/ICO/ICNS headers), and wired the GitHub-adaptive `<picture>` header logo into `README.md`.
 
-- [ ] Create hermetic cross-platform 8-harness installer `scripts/install-all.js` (chmod `+x`):
+- [x] Create hermetic cross-platform 8-harness installer `scripts/install-all.js` (chmod `+x`):
   - Auto-discovers installed local harnesses across macOS, Linux, and Windows (`Claude Code`, `OpenAI Codex`, `GitHub Copilot CLI`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`) without hardcoding user paths.
   - Copies only clean tracked plugin files (`SYNC_ITEMS`: `AGENTS.md`, `README.md`, `SPEC.md`, `CREW_PROTOCOL.md`, `LICENSE`, `package.json`, `plugin.json`, `gemini-extension.json`, `.claude-plugin`, `.codex-plugin`, `.github`, `.grok-plugin`, `.opencode`, `pi-extension`, `agents`, `skills`, `hooks`, `templates`, `.crew`, `assets`, `favicon.ico`).
   - **Hardened execution (`RT-GATE-10`, zero shell interpolation):**
@@ -28,6 +28,7 @@ Sequential order: Phase 6 of 6 (final build & verification phase).
   - **Superseded cache-version pruning:**
     - Prune old cached versions in Claude Code (`~/.claude/plugins/cache/redline/redline/<old-version>`), OpenAI Codex (`~/.codex/plugins/cache/redline/redline/<old-version>` plus stale `plugin-install-*` temp directories), and duplicate Grok folders/registry keys (`~/.grok/installed-plugins/redline-*`) after syncing the current version.
   - Support `--dry-run`, `--check`, `--json`, and `--no-pull` flags without mutating the real host `$HOME`, and export testable helpers (`resolveCmdShim`, `buildSafeSpawnSpec`, `scrubChildEnv`, `mergeGrokEnabledPluginsToml`, `copyTreeFiltered`, `findBinaryOnPath`, `syncAllHarnesses`, `formatSyncReport`).
+  - *Completed:* Created executable zero-dependency `scripts/install-all.js` with cross-platform 8-harness auto-discovery, filtered `SYNC_ITEMS` copying, `RT-GATE-10` hardened subprocess specs (`shell: false`, `scrubChildEnv`, `%dp0%`/`%~dp0` `.cmd`/`.bat` shim containment via `process.execPath`), quote-aware multi-line `mergeGrokEnabledPluginsToml` + peer-safe Claude/Codex config merges, superseded cache-version pruning across Claude/Codex/Grok, `--dry-run`/`--check`/`--json`/`--no-pull` CLI flags, and all exported testable helpers.
 
 - [ ] Create `test/hooks.test.js` covering core hooks, exact 13-persona ensemble, wire envelopes, compliance scanners, guard enforcement, and read-only VIBES interop:
   - Test `hooks/lib.js`: level/persona normalization (`julian`/`julia`), `crewConfigDir(env)` defaulting to `~/.config/crew`, per-session hashed state isolation, guard stats recording.
