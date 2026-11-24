@@ -40,6 +40,25 @@ const BUCKETS = Object.freeze([
 
 const DEFAULT_STALE_AFTER_DAYS = 45;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const DEFAULT_MEMORY_MAX_TOKENS = 1500;
+const HARD_MEMORY_MAX_TOKENS = 2500;
+const CHARS_PER_TOKEN = 4;
+
+const GRPO_SIGNAL_DELTAS = Object.freeze({
+  vv_accepted: 0.15,
+  rejection_prevented: 0.20,
+  license_ci_pass: 0.10,
+  user_pinned: 0.15,
+  user_reverted_or_edited: -0.15,
+  false_positive: -0.20,
+  compliance_miss: -0.35,
+});
+
+const QUERY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'your',
+  'have', 'will', 'are', 'not', 'our', 'all', 'any', 'but', 'can', 'has',
+  'was', 'were', 'been', 'being', 'about', 'over', 'under', 'only', 'also',
+]);
 
 const PROTECTED_WRITE_BUCKETS = new Set(['preferences', 'learned-skills']);
 const UNTRUSTED_SOURCES = new Set([
@@ -1380,6 +1399,420 @@ function resetMemory(opts = {}) {
   };
 }
 
+// Tier 3 Training-Free GRPO Passive Scoring (scope-isolated grpo-signals.jsonl).
+function readGrpoSignals(opts = {}) {
+  const paths = resolveMemoryPaths(opts);
+  return readJsonlFile(paths.grpoSignalsFile);
+}
+
+function recordGrpoSignal({
+  memoryId,
+  signal,
+  outcomeSummary = '',
+  scope = 'commercial',
+  enclaveId,
+  teamSlug,
+  env = process.env,
+  writeContext = {},
+} = {}) {
+  const normSignal = String(signal || '').trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(GRPO_SIGNAL_DELTAS, normSignal)) {
+    return {
+      ok: false,
+      allowed: false,
+      code: 'INVALID_GRPO_SIGNAL',
+      reason: `Unknown GRPO signal "${String(signal || '')}". Expected one of: ${Object.keys(GRPO_SIGNAL_DELTAS).join(', ')}`,
+    };
+  }
+
+  const paths = resolveMemoryPaths({ scope, enclaveId, teamSlug, env });
+
+  // Enforce Hard Compliance Compartment Wall (never leak regulated signals into commercial global pool).
+  const transfer = validateCompartmentTransfer(
+    {
+      memoryId,
+      signal: normSignal,
+      outcomeSummary,
+      ...(writeContext && typeof writeContext === 'object' ? writeContext : {}),
+    },
+    {
+      scope: paths.scope,
+      enclaveId: paths.enclaveId,
+      allowGlobalExport: paths.allowGlobalExport,
+    }
+  );
+  if (!transfer.allowed) {
+    return { ok: false, allowed: false, code: transfer.code, reason: transfer.reason };
+  }
+
+  const delta = GRPO_SIGNAL_DELTAS[normSignal];
+  const nowIso = new Date().toISOString();
+  const found = memoryId ? findRecordById(memoryId, paths) : null;
+
+  let previousScore = null;
+  let nextScore = clampUnit(0.5 + delta, 0.5);
+  let updatedMemory = null;
+
+  if (found) {
+    previousScore = clampUnit(found.record.grpoScore, 0.5);
+    nextScore = clampUnit(previousScore + delta, previousScore);
+    updatedMemory = {
+      ...found.record,
+      grpoScore: nextScore,
+      ...(delta > 0 ? { lastConfirmedIso: nowIso } : {}),
+    };
+    if (found.bucket === 'learned-skills') {
+      atomicWriteFileSync(found.filePath, formatLearnedSkillMarkdown(updatedMemory), {
+        dirMode: 0o700,
+        mode: 0o600,
+      });
+    } else {
+      const nextList = [...found.list];
+      nextList[found.index] = updatedMemory;
+      writeJsonlFile(found.filePath, nextList);
+    }
+  }
+
+  const cleanOutcome = sanitizeText(String(outcomeSummary || ''), 280);
+  const signalRecord = {
+    id: generateRecordId('grpo-signals'),
+    personaId: PERSONA_ID,
+    bucket: 'grpo-signals',
+    memoryId: memoryId ? sanitizeText(String(memoryId), 64) : null,
+    signal: normSignal,
+    delta,
+    previousScore,
+    nextScore,
+    scope: paths.scope,
+    trustTier: 'verified-internal',
+    classification: paths.scope,
+    confidence: 1.0,
+    grpoScore: nextScore,
+    supersedes: null,
+    createdAtIso: nowIso,
+    lastConfirmedIso: nowIso,
+    summary: sanitizeText(
+      cleanOutcome || `GRPO signal ${normSignal} (${delta >= 0 ? '+' : ''}${delta.toFixed(2)})`,
+      360
+    ),
+    outcomeSummary: cleanOutcome,
+    tags: sanitizeStringList(['grpo', normSignal, paths.scope], 12, 48),
+  };
+
+  const line = serializeJsonlLine(signalRecord);
+  fs.mkdirSync(path.dirname(paths.grpoSignalsFile), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(paths.grpoSignalsFile, line + '\n', { encoding: 'utf8', mode: 0o600 });
+
+  return {
+    ok: true,
+    allowed: true,
+    filePath: paths.grpoSignalsFile,
+    signalRecord,
+    updatedMemory,
+    previousScore,
+    nextScore,
+  };
+}
+
+// Tier 3 Deviation-Driven Token-Bounded Memory Selection (<= 1500 tok default, <= 2500 tok hard cap).
+function extractTokens(input) {
+  const text = Array.isArray(input) ? input.join(' ') : String(input || '');
+  const tokens = new Set();
+  for (const part of text.toLowerCase().split(/[^a-z0-9._-]+/)) {
+    const trimmed = part.replace(/^[-._]+|[-._]+$/g, '');
+    if (trimmed.length >= 2 && !QUERY_STOPWORDS.has(trimmed)) {
+      tokens.add(trimmed);
+    }
+    for (const sub of trimmed.split(/[._-]+/)) {
+      if (sub.length >= 2 && !QUERY_STOPWORDS.has(sub)) {
+        tokens.add(sub);
+      }
+    }
+  }
+  return tokens;
+}
+
+function extractFileTokens(files) {
+  const list = Array.isArray(files) ? files : files ? [files] : [];
+  const tokens = new Set();
+  for (const f of list) {
+    const norm = String(f || '').replace(/\\/g, '/').trim().toLowerCase();
+    if (!norm) continue;
+    const base = path.posix.basename(norm);
+    if (base) tokens.add(base);
+    for (const tok of extractTokens(norm)) tokens.add(tok);
+  }
+  return tokens;
+}
+
+function searchableTokensForRecord(record) {
+  const fields = [
+    record.id,
+    record.slug,
+    record.summary,
+    record.key,
+    record.value,
+    record.context,
+    record.hypothesis,
+    record.action,
+    record.verifiedOutcome,
+    record.signature,
+    record.failure,
+    record.avoidance,
+    record.body,
+    ...(Array.isArray(record.tags) ? record.tags : []),
+  ];
+  return extractTokens(fields.filter(Boolean).join(' '));
+}
+
+function scoreMemoryCandidate(record, queryTokens, fileTokens, domainTokens, nowMs) {
+  const recTokens = searchableTokensForRecord(record);
+  const tagSet = new Set(
+    (Array.isArray(record.tags) ? record.tags : []).map((t) => String(t).toLowerCase())
+  );
+
+  let domainHits = 0;
+  for (const tok of domainTokens) {
+    if (tagSet.has(tok) || recTokens.has(tok)) domainHits += 1;
+  }
+
+  let fileHits = 0;
+  for (const tok of fileTokens) {
+    if (recTokens.has(tok)) fileHits += 1;
+  }
+
+  let keywordHits = 0;
+  for (const tok of queryTokens) {
+    if (recTokens.has(tok)) keywordHits += 1;
+  }
+
+  const refMs = Date.parse(record.lastConfirmedIso || record.createdAtIso || '');
+  const ageDays = Number.isFinite(refMs) ? Math.max(0, (nowMs - refMs) / MS_PER_DAY) : 90;
+  const recencyBoost = Math.max(0, 0.15 * (1 - Math.min(ageDays, 90) / 90));
+  const grpoBoost = clampUnit(record.grpoScore, 0.5) * 0.45;
+  const confBoost = clampUnit(record.confidence, 0.85) * 0.20;
+  const pinnedBoost = record.pinned === true ? 0.55 : 0;
+  const recurrenceBoost =
+    record.bucket === 'dead-ends' && Number(record.occurrences) > 1
+      ? Math.min(0.20, (Number(record.occurrences) - 1) * 0.05)
+      : 0;
+
+  const relevanceBoost =
+    Math.min(0.80, domainHits * 0.40) +
+    Math.min(0.80, fileHits * 0.30) +
+    Math.min(1.00, keywordHits * 0.20);
+
+  return Number(
+    (relevanceBoost + grpoBoost + confBoost + pinnedBoost + recencyBoost + recurrenceBoost).toFixed(4)
+  );
+}
+
+function formatMemoryBullet(record) {
+  const grpo = clampUnit(record.grpoScore, 0.5).toFixed(2);
+  const pinTag = record.pinned ? '|pinned' : '';
+  const tags =
+    Array.isArray(record.tags) && record.tags.length > 0
+      ? ` [${record.tags.slice(0, 4).join(',')}]`
+      : '';
+
+  if (record.bucket === 'preferences') {
+    const detail = sanitizeText(
+      record.key && record.value ? `${record.key}=${record.value}` : record.summary || '',
+      180
+    );
+    return `- [pref${pinTag}|grpo=${grpo}] (${record.id}) ${detail}${tags}`;
+  }
+  if (record.bucket === 'insights') {
+    const detail = sanitizeText(record.summary || record.action || record.verifiedOutcome || '', 190);
+    return `- [insight${pinTag}|grpo=${grpo}] (${record.id}) ${detail}${tags}`;
+  }
+  if (record.bucket === 'learned-skills') {
+    const detail = sanitizeText(record.summary || record.slug || '', 190);
+    return `- [skill${pinTag}|grpo=${grpo}] (${record.slug || record.id}) ${detail}${tags}`;
+  }
+  const occTag = Number(record.occurrences) > 1 ? ` x${Math.floor(record.occurrences)}` : '';
+  const detail = sanitizeText(
+    record.signature && record.avoidance
+      ? `${record.signature}: ${record.avoidance}`
+      : record.summary || record.failure || '',
+    190
+  );
+  return `- [dead-end${occTag}${pinTag}|grpo=${grpo}] (${record.id}) ${detail}${tags}`;
+}
+
+function selectRelevantMemoriesDetailed({
+  taskText = '',
+  files = [],
+  domain = '',
+  scope = 'commercial',
+  enclaveId,
+  teamSlug,
+  maxTokens = DEFAULT_MEMORY_MAX_TOKENS,
+  nowIso,
+  env = process.env,
+} = {}) {
+  const paths = resolveMemoryPaths({ scope, enclaveId, teamSlug, env });
+  const reqTokens = Number(maxTokens);
+  const effectiveTokens =
+    Number.isFinite(reqTokens) && reqTokens > 0
+      ? Math.min(reqTokens, HARD_MEMORY_MAX_TOKENS)
+      : DEFAULT_MEMORY_MAX_TOKENS;
+  const maxChars = Math.max(0, Math.floor(effectiveTokens * CHARS_PER_TOKEN));
+
+  const nowMs = nowIso && !Number.isNaN(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
+  const queryTokens = extractTokens(taskText);
+  const fileTokens = extractFileTokens(files);
+  const domainTokens = extractTokens(domain);
+
+  // Read strictly from authorized scope only (commercial OR matching enclaveId).
+  const rawPrefs = applyStalenessDecay(readJsonlFile(paths.preferencesFile), nowIso);
+  const activePrefs = rawPrefs.filter(
+    (rec) => rec && (rec.pinned === true || clampUnit(rec.confidence, 0) > 0)
+  );
+
+  const { active: activeInsightsRaw } = resolveSupersededInsights(readJsonlFile(paths.insightsFile));
+  const activeInsights = activeInsightsRaw.filter(
+    (rec) => rec && (rec.pinned === true || clampUnit(rec.confidence, 0) > 0)
+  );
+
+  const rawSkills = readLearnedSkills(paths);
+  const supersededSkillIds = new Set(
+    rawSkills.map((s) => s.supersedes).filter((id) => typeof id === 'string' && id.trim())
+  );
+  const activeSkills = rawSkills.filter(
+    (rec) =>
+      rec &&
+      !supersededSkillIds.has(rec.id) &&
+      !supersededSkillIds.has(rec.slug) &&
+      (rec.pinned === true || clampUnit(rec.confidence, 0) > 0)
+  );
+
+  const activeDeadEnds = readJsonlFile(paths.deadEndsFile).filter(
+    (rec) => rec && (rec.pinned === true || clampUnit(rec.confidence, 0) > 0)
+  );
+
+  const candidates = [...activePrefs, ...activeInsights, ...activeSkills, ...activeDeadEnds]
+    .map((record) => ({
+      record,
+      score: scoreMemoryCandidate(record, queryTokens, fileTokens, domainTokens, nowMs),
+    }))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const pinDiff = (b.record.pinned ? 1 : 0) - (a.record.pinned ? 1 : 0);
+      if (pinDiff !== 0) return pinDiff;
+      const grpoDiff = clampUnit(b.record.grpoScore, 0.5) - clampUnit(a.record.grpoScore, 0.5);
+      if (grpoDiff !== 0) return grpoDiff;
+      return String(b.record.lastConfirmedIso || '').localeCompare(String(a.record.lastConfirmedIso || ''));
+    });
+
+  const canon = readTeamCanon({ scope, enclaveId, teamSlug, env });
+  if (candidates.length === 0 && !canon) {
+    return {
+      digest: '',
+      selected: [],
+      omittedCount: 0,
+      charCount: 0,
+      maxChars,
+      estimatedTokens: 0,
+      maxTokens: effectiveTokens,
+      scope: paths.scope,
+      enclaveId: paths.enclaveId,
+    };
+  }
+
+  const header = `## RedLine 3-Tier Memory Digest (scope=${paths.scope}${paths.isRegulated ? `, enclave=${paths.enclaveId}` : ''})`;
+  if (maxChars === 0) {
+    return {
+      digest: '',
+      selected: [],
+      omittedCount: candidates.length,
+      charCount: 0,
+      maxChars: 0,
+      estimatedTokens: 0,
+      maxTokens: effectiveTokens,
+      scope: paths.scope,
+      enclaveId: paths.enclaveId,
+    };
+  }
+
+  const lines = [];
+  let usedChars = 0;
+
+  const tryPush = (line) => {
+    const addition = (lines.length > 0 ? 1 : 0) + line.length;
+    if (usedChars + addition <= maxChars) {
+      lines.push(line);
+      usedChars += addition;
+      return true;
+    }
+    return false;
+  };
+
+  if (!tryPush(header)) {
+    const clipped = header.slice(0, maxChars);
+    return {
+      digest: clipped,
+      selected: [],
+      omittedCount: candidates.length,
+      charCount: clipped.length,
+      maxChars,
+      estimatedTokens: Math.ceil(clipped.length / CHARS_PER_TOKEN),
+      maxTokens: effectiveTokens,
+      scope: paths.scope,
+      enclaveId: paths.enclaveId,
+    };
+  }
+
+  if (canon) {
+    const canonParts = [sanitizeText(canon.summary || 'Team canon active', 140)];
+    if (Array.isArray(canon.blockedSpdx) && canon.blockedSpdx.length > 0) {
+      canonParts.push(`blockedSpdx=${canon.blockedSpdx.slice(0, 6).join(',')}`);
+    }
+    if (Array.isArray(canon.rules) && canon.rules.length > 0) {
+      canonParts.push(`rules=${canon.rules.slice(0, 2).join('; ')}`);
+    }
+    tryPush(`- [team-canon] ${sanitizeText(canonParts.join(' | '), 220)}`);
+  }
+
+  const selected = [];
+  for (const entry of candidates) {
+    const bullet = formatMemoryBullet(entry.record);
+    if (tryPush(bullet)) {
+      selected.push({ ...entry.record, relevanceScore: entry.score });
+    } else {
+      const remaining = maxChars - usedChars - (lines.length > 0 ? 1 : 0);
+      if (remaining >= 48) {
+        const clipped = bullet.slice(0, remaining - 3).trimEnd() + '...';
+        if (tryPush(clipped)) {
+          selected.push({ ...entry.record, relevanceScore: entry.score, truncated: true });
+        }
+      }
+      break;
+    }
+  }
+
+  let digest = lines.join('\n');
+  if (digest.length > maxChars) {
+    digest = digest.slice(0, maxChars);
+  }
+
+  return {
+    digest,
+    selected,
+    omittedCount: Math.max(0, candidates.length - selected.length),
+    charCount: digest.length,
+    maxChars,
+    estimatedTokens: Math.ceil(digest.length / CHARS_PER_TOKEN),
+    maxTokens: effectiveTokens,
+    scope: paths.scope,
+    enclaveId: paths.enclaveId,
+  };
+}
+
+function selectRelevantMemories(opts = {}) {
+  return selectRelevantMemoriesDetailed(opts).digest;
+}
+
 module.exports = {
   PERSONA_ID,
   SAFE_SLUG_RE,
@@ -1391,6 +1824,10 @@ module.exports = {
   BUCKET_CAPS,
   BUCKETS,
   DEFAULT_STALE_AFTER_DAYS,
+  DEFAULT_MEMORY_MAX_TOKENS,
+  HARD_MEMORY_MAX_TOKENS,
+  CHARS_PER_TOKEN,
+  GRPO_SIGNAL_DELTAS,
   REGULATED_TIERS,
   PROTECTED_WRITE_BUCKETS,
   UNTRUSTED_SOURCES,
@@ -1426,4 +1863,8 @@ module.exports = {
   editMemory,
   forgetMemory,
   resetMemory,
+  readGrpoSignals,
+  recordGrpoSignal,
+  selectRelevantMemories,
+  selectRelevantMemoriesDetailed,
 };
