@@ -44,7 +44,7 @@ const DEFAULT_LICENSE_POLICY = {
 const SENSITIVE_CHECKS = [
   {
     kind: 'secret',
-    regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/g,
+    regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/g,
   },
   {
     kind: 'url',
@@ -68,18 +68,112 @@ const SENSITIVE_CHECKS = [
   },
   {
     kind: 'local-path',
-    regex: /(?:^|(?<=[\s"'(\[,=:]))\/(?:Users|home|private|var\/folders|root|Volumes|etc|tmp)\/[^\s"'<>]*|\b[A-Za-z]:\\{1,2}[^\s"'<>]+/g,
+    regex: /(?:^|(?<=[\s"'(\[,=:]))\/(?:Users|home|private|var\/folders|root|Volumes|etc|tmp)\/[^\s"'<>]*|\bfile:\/\/[^\s"'<>]+|\b[A-Za-z]:\\{1,2}[^\s"'<>]+/g,
   },
 ];
 
-function findSensitiveMatch(text) {
+const BASE64_TOKEN_RE = /[A-Za-z0-9+/_-]{16,4096}={0,2}/g;
+const PRINTABLE_ASCII_RE = /^[\x09\x0a\x0d\x20-\x7e]+$/;
+
+function unescapeJsonText(text) {
   const s = String(text || '');
+  if (!s.includes('\\')) return s;
+  return s
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\\//g, '/');
+}
+
+function decodeBase64Candidate(token) {
+  if (!token || token.length < 16 || token.length > 4096) return null;
+  const hasStd = /[+/]/.test(token);
+  const hasUrl = /[-_]/.test(token);
+  if (hasStd && hasUrl) return null;
+  const stripped = token.replace(/=+$/, '');
+  if (stripped.length < 16 || stripped.length % 4 === 1) return null;
+  const std = hasUrl ? stripped.replace(/-/g, '+').replace(/_/g, '/') : stripped;
+  const padLen = (4 - (std.length % 4)) % 4;
+  const padded = std + '='.repeat(padLen);
+  let buf;
+  try {
+    buf = Buffer.from(padded, 'base64');
+  } catch {
+    return null;
+  }
+  if (!buf || buf.length < 12) return null;
+  const decoded = buf.toString('utf8');
+  if (!PRINTABLE_ASCII_RE.test(decoded)) return null;
+  return decoded;
+}
+
+function extractBase64DecodedStrings(text) {
+  const s = String(text || '');
+  if (s.length < 16) return [];
+  const results = [];
+  const seen = new Set();
+  BASE64_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = BASE64_TOKEN_RE.exec(s)) !== null) {
+    const tok = m[0];
+    if (seen.has(tok)) continue;
+    seen.add(tok);
+    const decoded = decodeBase64Candidate(tok);
+    if (decoded) results.push(decoded);
+  }
+  BASE64_TOKEN_RE.lastIndex = 0;
+  return results;
+}
+
+function collectJsonStrings(value, out = [], seen = new WeakSet()) {
+  if (typeof value === 'string') {
+    if (value) out.push(value);
+    return out;
+  }
+  if (!value || typeof value !== 'object') return out;
+  if (seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonStrings(item, out, seen);
+  } else {
+    for (const [k, v] of Object.entries(value)) {
+      if (k) out.push(k);
+      collectJsonStrings(v, out, seen);
+    }
+  }
+  return out;
+}
+
+function matchSensitiveRaw(s) {
   for (const check of SENSITIVE_CHECKS) {
     check.regex.lastIndex = 0;
     const m = check.regex.exec(s);
     check.regex.lastIndex = 0;
     if (m) {
       return { kind: check.kind, match: m[0] };
+    }
+  }
+  return null;
+}
+
+function findSensitiveMatch(text) {
+  const s = String(text || '');
+  if (!s) return null;
+
+  const direct = matchSensitiveRaw(s);
+  if (direct) return direct;
+
+  const unescaped = unescapeJsonText(s);
+  if (unescaped !== s) {
+    const escapedHit = matchSensitiveRaw(unescaped);
+    if (escapedHit) return escapedHit;
+  }
+
+  for (const source of unescaped !== s ? [s, unescaped] : [s]) {
+    for (const decoded of extractBase64DecodedStrings(source)) {
+      const b64Hit = matchSensitiveRaw(decoded);
+      if (b64Hit) {
+        return { kind: `base64-${b64Hit.kind}`, match: b64Hit.match };
+      }
     }
   }
   return null;
@@ -277,6 +371,13 @@ function checkRedlineJson(rawText, opts = {}) {
     return '.redline.json root must be a JSON object';
   }
 
+  for (const val of collectJsonStrings(parsed)) {
+    const decodedSensitive = findSensitiveMatch(val);
+    if (decodedSensitive) {
+      return `censored ${decodedSensitive.kind} ("${decodedSensitive.match.slice(0, 28)}") is prohibited in .redline.json`;
+    }
+  }
+
   if (opts.requireFraming !== false && parsed.framing !== REQUIRED_FRAMING) {
     return `.redline.json must set framing to "${REQUIRED_FRAMING}"`;
   }
@@ -328,6 +429,12 @@ function checkCrewStoreJson(rawText, filePath = '', opts = {}) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
         return `line ${i + 1} of ${base} must be a JSON object`;
       }
+      for (const val of collectJsonStrings(row)) {
+        const decodedSensitive = findSensitiveMatch(val);
+        if (decodedSensitive) {
+          return `censored ${decodedSensitive.kind} ("${decodedSensitive.match.slice(0, 28)}") is prohibited in ${base || 'crew store'}`;
+        }
+      }
     }
     return null;
   }
@@ -340,6 +447,12 @@ function checkCrewStoreJson(rawText, filePath = '', opts = {}) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return `${base || 'crew store'} root must be a JSON object`;
+  }
+  for (const val of collectJsonStrings(parsed)) {
+    const decodedSensitive = findSensitiveMatch(val);
+    if (decodedSensitive) {
+      return `censored ${decodedSensitive.kind} ("${decodedSensitive.match.slice(0, 28)}") is prohibited in ${base || 'crew store'}`;
+    }
   }
   return null;
 }
@@ -805,8 +918,6 @@ function formatLedgerContext(root = process.cwd(), env = process.env, opts = {})
         `Latest Review: ${latest.id} [${latest.verdict}/${latest.risk}] policy:${latest.gates.policyMatchesCode}, license:${latest.gates.licenseClean}, reg:${latest.gates.regulatoryReady}`
       );
     }
-  } else {
-    lines.push('RedLine Store: uninitialized (.redline.json absent; pre-flight risk readiness active — not formal legal counsel)');
   }
 
   const pendingInbox = readPendingInboxCount(root);
@@ -850,6 +961,10 @@ module.exports = {
   HARD_MAX_CONTEXT_CHARS,
   REGULATED_TIERS,
   DEFAULT_LICENSE_POLICY,
+  unescapeJsonText,
+  decodeBase64Candidate,
+  extractBase64DecodedStrings,
+  collectJsonStrings,
   findSensitiveMatch,
   sanitizeText,
   sanitizeStringList,

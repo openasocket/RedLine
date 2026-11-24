@@ -223,7 +223,7 @@ function formatStatusReport(cwd, sessionId, env = process.env) {
       ? 'active (.crew/sparks.yaml)'
       : spark.source === 'maestro-cue-fallback'
         ? 'active (.maestro/cue.yaml read-fallback)'
-        : 'not configured (starter: templates/sparks.yaml)';
+        : 'not configured (starter: .crew/sparks.example.yaml)';
 
   const vibesLabel = vibes.present
     ? `present (RO) — ${vibes.annotations} annotation(s), ${vibes.verifiedCount} verified, ${vibes.incidents} incident(s)`

@@ -265,7 +265,7 @@ function rules(level = DEFAULT_LEVEL, persona = DEFAULT_PERSONA) {
   if (!body) {
     body = 'Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.';
   }
-  const header = `REDLINE MODE ACTIVE (${personaLabel(normPersona)}), level: ${normLevel}. Framing: pre-flight compliance & risk readiness (not formal legal counsel).`;
+  const header = `REDLINE MODE ACTIVE (${personaLabel(normPersona)}), level: ${normLevel}. Pre-flight risk readiness (not formal legal counsel).`;
   return `${header}\n\n${body}`;
 }
 

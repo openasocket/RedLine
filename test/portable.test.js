@@ -151,6 +151,7 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
     'hooks/session-start.js',
     'hooks/subagent-start.js',
     'templates/sparks.yaml',
+    '.crew/sparks.example.yaml',
     'scripts/build-assets.mjs',
     'scripts/install-all.js',
     'test/hooks.test.js',
@@ -262,8 +263,10 @@ test('AGENTS.md and skills/redline/SKILL.md match byte-for-byte (<=110 lines), c
     }
   }
 
-  // Crew Spark canonical naming (never branded "Crew Cue")
+  // Crew Spark canonical naming (never branded "Crew Cue") & mirror parity
   const sparksYaml = fs.readFileSync(path.join(REPO_ROOT, 'templates', 'sparks.yaml'), 'utf8');
+  const crewSparksExample = fs.readFileSync(path.join(REPO_ROOT, '.crew', 'sparks.example.yaml'), 'utf8');
+  assert.equal(crewSparksExample, sparksYaml, '.crew/sparks.example.yaml must mirror templates/sparks.yaml');
   assert.ok(sparksYaml.includes('Crew Spark') && sparksYaml.includes('✦'));
   assert.ok(sparksYaml.includes('{{SPARK_REPO_ROOT}}'));
   assert.equal(/crew\s+cue/i.test(sparksYaml), false, 'templates/sparks.yaml must never brand Crew Spark as "Crew Cue"');

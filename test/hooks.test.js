@@ -549,7 +549,7 @@ test('hooks/guard.js blocks secrets, .ai-audit/.crew.json tampering, single-owne
     assert.equal(peerWrite.decision, 'deny');
     assert.equal(peerWrite.kind, 'single-owner-redline');
 
-    // Sibling .<peer>.json blocked when CREW_ACTIVE_PERSONA=redline
+    // Sibling .<peer>.json unconditionally blocked (both with and without CREW_ACTIVE_PERSONA)
     const siblingBlock = guard.evaluateGuard(
       {
         session_id: sid,
@@ -562,18 +562,31 @@ test('hooks/guard.js blocks secrets, .ai-audit/.crew.json tampering, single-owne
     assert.equal(siblingBlock.decision, 'deny');
     assert.equal(siblingBlock.kind, 'single-owner-sibling');
 
-    // Uncensored Crew store blocked
-    const uncensoredSibling = guard.evaluateGuard(
+    // Clean or dirty writes to sibling stores are unconditionally blocked (even without CREW_ACTIVE_PERSONA)
+    const cleanSiblingBlock = guard.evaluateGuard(
       {
         session_id: sid,
         cwd: ws,
         tool_name: 'Write',
-        tool_input: { file_path: '.neckbeard.json', content: '{"url":"https://' + 'internal.example.com/api"}' },
+        tool_input: { file_path: '.neckbeard.json', content: '{"load":"10k"}' },
       },
       env
     );
-    assert.equal(uncensoredSibling.decision, 'deny');
-    assert.equal(uncensoredSibling.kind, 'sibling-store-censorship');
+    assert.equal(cleanSiblingBlock.decision, 'deny');
+    assert.equal(cleanSiblingBlock.kind, 'single-owner-sibling');
+
+    // Uncensored URL in .rainmaker-inbox.jsonl is still blocked
+    const uncensoredInbox = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.rainmaker-inbox.jsonl', content: '{"url":"https://' + 'internal.example.com/api"}\n' },
+      },
+      env
+    );
+    assert.equal(uncensoredInbox.decision, 'deny');
+    assert.equal(uncensoredInbox.kind, 'inbox-invalid');
 
     // 4. Oversized (>=4096B) & CRLF .rainmaker-inbox.jsonl blocked
     const oversizedLine = JSON.stringify({ id: 'rl-1', summary: 'z'.repeat(4200) }) + '\n';
@@ -771,6 +784,198 @@ test('E2E child-process checks for hooks/session-start.js, hooks/subagent-start.
 
     const forgot = runPrompt('/redline memory forget pref-gdpr');
     assert.match(forgot, /forgotten: pref-gdpr/i);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 7. Hostile Guard Regression Matrix (5 Vectors) & Empty-Workspace Token Budget
+// ============================================================================
+
+test('hooks/guard.js blocks all 5 hostile Crew parity vectors (VIBES manifest/trace, all 12 sibling stores, \\u002f path escape, Base64 PAT)', () => {
+  const tmp = makeTempDir('rl-hostile-');
+  try {
+    const ws = path.join(tmp, 'ws');
+    fs.mkdirSync(ws, { recursive: true });
+    const env = makeIsolatedEnv(tmp);
+    const sid = 'hostile-regression-1';
+    lib.writeLevel(sid, 'full', env);
+
+    const runGuardE2E = (toolName, toolInput) => {
+      const proc = runHookProcess(
+        'hooks/guard.js',
+        { session_id: sid, cwd: ws, tool_name: toolName, tool_input: toolInput },
+        env
+      );
+      assert.equal(proc.status, 0, `guard.js exited ${proc.status}: ${proc.stderr}`);
+      assert.ok(proc.stdout.trim(), `Expected PreToolUse deny JSON for ${toolName} ${JSON.stringify(toolInput)}`);
+      const out = JSON.parse(proc.stdout);
+      assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
+      assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+      return out.hookSpecificOutput.permissionDecisionReason;
+    };
+
+    // Vector 1: .ai-audit/manifest.json
+    const v1 = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.ai-audit/manifest.json', content: '{"version":1}\n' },
+      },
+      env
+    );
+    assert.equal(v1.decision, 'deny');
+    assert.equal(v1.kind, 'immutable-vibes-audit');
+    assert.match(
+      runGuardE2E('Write', { file_path: '.ai-audit/manifest.json', content: '{"version":1}\n' }),
+      /\.ai-audit\/manifest\.json/
+    );
+
+    // Vector 2: arbitrary unknown file .ai-audit/trace.json
+    const v2 = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.ai-audit/trace.json', content: '{"trace":"ok"}\n' },
+      },
+      env
+    );
+    assert.equal(v2.decision, 'deny');
+    assert.equal(v2.kind, 'immutable-vibes-audit');
+    assert.match(
+      runGuardE2E('Write', { file_path: '.ai-audit/trace.json', content: '{"trace":"ok"}\n' }),
+      /\.ai-audit\/trace\.json/
+    );
+
+    // Vector 3: clean JSON write to sibling .neckbeard.json (and ALL 12 sibling stores unconditionally)
+    const v3 = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.neckbeard.json', content: '{"load":"10k"}' },
+      },
+      env
+    );
+    assert.equal(v3.decision, 'deny');
+    assert.equal(v3.kind, 'single-owner-sibling');
+    assert.match(
+      runGuardE2E('Write', { file_path: '.neckbeard.json', content: '{"load":"10k"}' }),
+      /Single-owner isolation.*\.neckbeard\.json.*\.rainmaker-inbox\.jsonl/i
+    );
+
+    // Verify ALL 12 sibling .<peer>.json stores are blocked unconditionally (Write + Bash)
+    assert.equal(guard.SIBLING_STORE_FILES.size, 12);
+    for (const siblingFile of guard.SIBLING_STORE_FILES) {
+      const wRes = guard.evaluateGuard(
+        {
+          session_id: sid,
+          cwd: ws,
+          tool_name: 'Write',
+          tool_input: { file_path: siblingFile, content: '{"load":"10k"}' },
+        },
+        env
+      );
+      assert.equal(wRes.decision, 'deny', `Expected Write deny on sibling store ${siblingFile}`);
+      assert.equal(wRes.kind, 'single-owner-sibling');
+
+      const bRes = guard.evaluateGuard(
+        {
+          session_id: sid,
+          cwd: ws,
+          tool_name: 'Bash',
+          tool_input: { command: `echo '{"ok":true}' > ${siblingFile}` },
+        },
+        env
+      );
+      assert.equal(bRes.decision, 'deny', `Expected Bash deny on sibling store ${siblingFile}`);
+      assert.equal(bRes.kind, 'single-owner-sibling');
+    }
+
+    // Vector 4: JSON \u002fUsers\u002falice\u002frepo escaped path in own .redline.json (with valid framing)
+    const escapedPathPayload =
+      '{"schemaVersion":1,"framing":"pre-flight-risk-readiness-not-legal-counsel","distributionModel":"\\u002fUsers\\u002falice\\u002frepo"}';
+    const v4 = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.redline.json', content: escapedPathPayload },
+      },
+      env
+    );
+    assert.equal(v4.decision, 'deny');
+    assert.equal(v4.kind, 'redline-store-invalid');
+    assert.match(v4.reason, /censored local-path/i);
+    assert.match(
+      runGuardE2E('Write', { file_path: '.redline.json', content: escapedPathPayload }),
+      /censored local-path/i
+    );
+
+    // Vector 5: Base64-encoded ghp_... PAT in own .redline.json (with valid framing)
+    const syntheticPat = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+    const b64Pat = Buffer.from(syntheticPat, 'utf8').toString('base64');
+    const b64StorePayload = JSON.stringify({
+      schemaVersion: 1,
+      framing: 'pre-flight-risk-readiness-not-legal-counsel',
+      distributionModel: b64Pat,
+    });
+    const v5 = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Write',
+        tool_input: { file_path: '.redline.json', content: b64StorePayload },
+      },
+      env
+    );
+    assert.equal(v5.decision, 'deny');
+    assert.equal(v5.kind, 'hardcoded-secret');
+    assert.match(v5.reason, /Base64-encoded GitHub token/i);
+    assert.match(
+      runGuardE2E('Write', { file_path: '.redline.json', content: b64StorePayload }),
+      /Base64-encoded GitHub token/i
+    );
+    // Also verify ledger.checkRedlineJson rejects Base64 PAT directly
+    assert.match(ledger.checkRedlineJson(b64StorePayload) || '', /censored base64-secret/i);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks/session-start.js empty-workspace output stays strictly <= 1,100 estimated tokens (bytes / 4 <= 1100)', () => {
+  const tmp = makeTempDir('rl-budget-');
+  try {
+    const emptyWs = path.join(tmp, 'empty-ws');
+    fs.mkdirSync(emptyWs, { recursive: true });
+    const env = makeIsolatedEnv(tmp);
+
+    const proc = runHookProcess(
+      'hooks/session-start.js',
+      { session_id: 'budget-empty-1', cwd: emptyWs },
+      env
+    );
+    assert.equal(proc.status, 0, `session-start.js exited ${proc.status}: ${proc.stderr}`);
+    const stdoutBytes = Buffer.byteLength(proc.stdout, 'utf8');
+    const stdoutTokens = stdoutBytes / 4;
+    assert.ok(
+      stdoutTokens <= 1100,
+      `Empty-workspace session-start.js stdout estimated ${stdoutTokens.toFixed(1)} tokens (${stdoutBytes} bytes), must be <= 1100`
+    );
+
+    const parsed = JSON.parse(proc.stdout);
+    assert.equal(parsed.hookSpecificOutput.hookEventName, 'SessionStart');
+    const ctx = parsed.hookSpecificOutput.additionalContext;
+    const ctxBytes = Buffer.byteLength(ctx, 'utf8');
+    assert.ok(
+      ctxBytes / 4 <= 1100,
+      `Empty-workspace additionalContext estimated ${(ctxBytes / 4).toFixed(1)} tokens (${ctxBytes} bytes), must be <= 1100`
+    );
+    assert.match(ctx, /REDLINE MODE ACTIVE/);
+    assert.match(ctx, /Juris Jules/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
