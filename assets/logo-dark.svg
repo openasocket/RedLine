@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-label="RedLine — Juris Jules (Chambers Dark)">
+  <defs>
+    <linearGradient id="rl-bg-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141210"/>
+      <stop offset="100%" stop-color="#1E1A17"/>
+    </linearGradient>
+    <linearGradient id="rl-brass-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="748" height="208" rx="18" fill="url(#rl-bg-dark)" stroke="#3C322A" stroke-width="2"/>
+  <!-- Legal pad subtle horizontal ledger rules -->
+  <g stroke="#2C2520" stroke-width="1" opacity="0.85">
+    <line x1="26" y1="54" x2="734" y2="54"/>
+    <line x1="26" y1="90" x2="734" y2="90"/>
+    <line x1="26" y1="126" x2="734" y2="126"/>
+    <line x1="26" y1="162" x2="734" y2="162"/>
+    <line x1="26" y1="194" x2="734" y2="194"/>
+  </g>
+  <!-- Double vertical crimson legal-pad margin rule -->
+  <line x1="204" y1="20" x2="204" y2="200" stroke="#7F1D1D" stroke-width="1.5" opacity="0.55"/>
+  <line x1="210" y1="20" x2="210" y2="200" stroke="#7F1D1D" stroke-width="1" opacity="0.38"/>
+
+  <!-- Left Legal Crest Medallion -->
+  <g transform="translate(106, 110)">
+    <rect x="-70" y="-70" width="140" height="140" rx="22" fill="#241F1B" stroke="#EF4444" stroke-width="3"/>
+    <rect x="-61" y="-61" width="122" height="122" rx="16" fill="none" stroke="#D97706" stroke-width="1.4" opacity="0.8"/>
+    <!-- Crew ✦ spark crown -->
+    <path d="M0,-51 L4,-38 L17,-34 L4,-30 L0,-17 L-4,-30 L-17,-34 L-4,-38 Z" fill="#EF4444"/>
+    <circle cx="0" cy="-34" r="2.8" fill="#F59E0B"/>
+    <!-- Balanced compliance scales -->
+    <line x1="0" y1="-16" x2="0" y2="30" stroke="#F5F0E6" stroke-width="4" stroke-linecap="round"/>
+    <line x1="-22" y1="30" x2="22" y2="30" stroke="#F5F0E6" stroke-width="4" stroke-linecap="round"/>
+    <line x1="-38" y1="-8" x2="38" y2="-8" stroke="url(#rl-brass-dark)" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M-38,-8 L-48,14 L-28,14 Z" fill="none" stroke="#B5AA9C" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="-51" y1="14" x2="-25" y2="14" stroke="#F5F0E6" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M38,-8 L28,14 L48,14 Z" fill="none" stroke="#B5AA9C" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="25" y1="14" x2="51" y2="14" stroke="#F5F0E6" stroke-width="3.5" stroke-linecap="round"/>
+    <!-- Crimson redline double markup rule -->
+    <line x1="-42" y1="43" x2="42" y2="43" stroke="#EF4444" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="-30" y1="51" x2="30" y2="51" stroke="#EF4444" stroke-width="2" stroke-linecap="round" opacity="0.75"/>
+  </g>
+
+  <!-- Crew Universe Didot C✦ Eyebrow -->
+  <text x="234" y="50" font-family="Didot, 'Bodoni MT', Georgia, 'Times New Roman', serif" font-size="15" font-weight="700" letter-spacing="2.8" fill="#D97706">CREW✦ SHIP &amp; RUN · C✦ UNIVERSE</text>
+
+  <!-- Primary Didot Wordmark -->
+  <text x="232" y="114" font-family="Didot, 'Bodoni MT', Georgia, 'Times New Roman', serif" font-size="66" font-weight="700" letter-spacing="1.2" fill="#F5F0E6">Red<tspan fill="#EF4444">Line</tspan></text>
+  <!-- Editorial redline double-underline beneath wordmark -->
+  <line x1="234" y1="126" x2="508" y2="126" stroke="#EF4444" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="234" y1="133" x2="458" y2="133" stroke="#D97706" stroke-width="1.5" stroke-linecap="round" opacity="0.85"/>
+
+  <!-- Section mark § seal accent on right -->
+  <g transform="translate(672, 92)">
+    <circle cx="0" cy="0" r="36" fill="#3B1515" stroke="#EF4444" stroke-width="2"/>
+    <circle cx="0" cy="0" r="29" fill="none" stroke="#D97706" stroke-width="1.2" stroke-dasharray="3 3"/>
+    <text x="0" y="12" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="36" font-weight="700" fill="#EF4444">§</text>
+  </g>
+
+  <!-- Alter-Ego & 3 Gates Subtitle -->
+  <text x="234" y="160" font-family="Georgia, 'Times New Roman', serif" font-size="18" font-weight="600" letter-spacing="1.1" fill="#F5F0E6">JURIS JULES · JULIAN ↔ JULIA</text>
+  <text x="234" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="1.4" fill="#B5AA9C">POLICY-MATCHES-CODE · LICENSE-CLEAN · REGULATORY-READY</text>
+</svg>
