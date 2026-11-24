@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+*.log
+.env
+.env.*
+.sloptimize/
+.worktrees/
+worktrees/
+.maestro/logs/
+.maestro/history/
+.maestro/cache/
+coverage/
