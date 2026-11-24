@@ -244,6 +244,8 @@ test('AGENTS.md and skills/redline/SKILL.md match byte-for-byte (<=110 lines), c
 
   assert.match(agentsRaw, /Juris Jules/);
   assert.match(agentsRaw, /never formal legal counsel/i);
+  assert.match(agentsRaw, /Grounded Candor/i);
+  assert.match(agentsRaw, /Anti-Sycophancy/i);
 
   const forbidden = ['CLAUDE_' + 'PLUGIN_ROOT', 'hookSpecific' + 'Output'];
   const checkFiles = [
