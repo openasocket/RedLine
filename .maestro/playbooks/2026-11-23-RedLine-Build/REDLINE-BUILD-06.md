@@ -64,10 +64,11 @@ Sequential order: Phase 6 of 6 (final build & verification phase).
     - Superseded cache-version pruning across isolated temp `HOME` for Claude Code, OpenAI Codex (`old-ver` + `plugin-install-*`), and Grok duplicate folders/registry entries, plus `--dry-run --json --no-pull`.
   - *Completed:* Created `test/portable.test.js` with 5 comprehensive suites asserting 8-harness manifest/hook-key invariants, verbatim shared pitch parity, clean dynamic `import()` of `pi-extension/index.js` & `.opencode/plugins/redline.mjs`, complete `SPEC.md` repo layout & all 37 vendored Dual Adaptive brand assets + `favicon.ico`, byte-for-byte `AGENTS.md`/`skills/redline/SKILL.md` parity (`<=110` lines, zero forbidden tokens), canonical Crew Spark `✦` template conventions, zero local home/workspace paths across all tracked files, and hermetic `scripts/install-all.js` tests (`RT-GATE-10` `.cmd` shims, Grok TOML merging, isolated cache pruning across Claude/Codex/Grok, and `--dry-run --json --no-pull`); all 5 suites pass.
 
-- [ ] Run full verification suite (`npm test` and `node scripts/install-all.js --dry-run --json --no-pull`) and fix any failures until 100% green:
+- [x] Run full verification suite (`npm test` and `node scripts/install-all.js --dry-run --json --no-pull`) and fix any failures until 100% green:
   - Run `npm test` (must exit 0 with 100% passing tests across `test/hooks.test.js`, `test/memory.test.js`, and `test/portable.test.js`).
   - Run `node scripts/install-all.js --dry-run --json --no-pull` (must exit 0 cleanly with valid JSON output).
   - Run `git status` and a repo-wide secret & local-path grep check to confirm the workspace is clean, censored, and ready to commit.
+  - *Completed:* Updated `README.md` 8-harness installation section from planned to live, verified `npm test` (16/16 passing across `test/hooks.test.js`, `test/memory.test.js`, and `test/portable.test.js`), verified `node scripts/install-all.js --dry-run --json --no-pull` exits 0 with valid 8-harness JSON, verified `node hooks/scanner.js --format digest` returns `status: "no_change"` (`PASS` on all 3 gates), and confirmed 0 secrets and 0 local paths across all 88 tracked files.
 
 ## Manual Follow-Up (not executed by Auto Run)
 
