@@ -9,7 +9,7 @@ Architecture constraints:
 - Preserve atomic writes (write `.tmp` + `renameSync`) with restrictive modes (`0o700` dir, `0o600` files) for session state and local config.
 - Zero-Noise CLI Law (`Crew/docs/13` §3): scanners emit summary-first digests (`<= 400–800` tokens, counts + anomalies/failures only, `"status": "no_change"` when clean) rather than dumping passing rows.
 
-- [ ] Create `hooks/lib.js` and `hooks/claude-hooks.json`:
+- [x] Create `hooks/lib.js` and `hooks/claude-hooks.json`:
   - `hooks/lib.js`: Shared helpers for RedLine hooks:
     - Constants: `LEVELS = ['lite', 'full', 'paranoid']`, `DEFAULT_LEVEL = 'full'`, `PERSONAS = ['julian', 'julia']`, `DEFAULT_PERSONA = 'julian'`.
     - `normalizeLevel(v)` (`ultra` → `paranoid`), `normalizePersona(v)` (`julian|jules` → `julian`, `julia` → `julia`), `personaLabel(persona)` (`Juris Jules — Julian` / `Juris Jules — Julia`).
@@ -19,6 +19,7 @@ Architecture constraints:
     - `rules(level, persona)` loading `skills/redline/SKILL.md` body so hooks and skills never drift, prefixed with `REDLINE MODE ACTIVE (<personaLabel>), level: <level>. Framing: pre-flight compliance & risk readiness (not formal legal counsel).`
     - Re-export `detectCrewEnsemble` and `formatEnsembleRules` from `./ensemble` so Pi/OpenCode adapters can import cleanly from `hooks/lib.js` (matching Founding 5 ergonomics).
   - `hooks/claude-hooks.json`: Hook wiring for `SessionStart` (`hooks/session-start.js`), `SubagentStart` (`hooks/subagent-start.js`), `UserPromptSubmit` (`hooks/prompt.js`), and `PreToolUse` (`Write|Edit|MultiEdit|NotebookEdit|Bash` → `hooks/guard.js`), each with `timeout: 10`. Confirm `hooks/hooks.json` does NOT exist.
+  - *Completed:* Created `hooks/lib.js` (zero-dependency Node `>=18` helpers for levels/personas, `crewConfigDir`/`configBase`/`claudeDir`/`telemetryDir`, atomic `0o700`/`0o600` per-session hashed state & guard stats, bounded 4MB `readInput`, `emitContext`/`emitDeny`, `skills/redline/SKILL.md`-backed `rules()`, and `./ensemble` re-exports) and `hooks/claude-hooks.json` (all 4 hook events with `timeout: 10`, confirmed `hooks/hooks.json` absent); verified via isolated Node assertions.
 
 - [ ] Create `hooks/ensemble.js` for exact 13-Persona Crew Universe coexistence (`Crew/docs/11` §4.1):
   - Define the **EXACT canonical 13-persona `CREW_PIPELINE_ORDER`** array (order is mandatory to prevent Ensemble leader-election split-brain):
