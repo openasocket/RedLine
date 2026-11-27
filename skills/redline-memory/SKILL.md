@@ -2,6 +2,7 @@
 name: redline-memory
 description: "Unified $CREW_CONFIG_DIR 3-Tier Memory Inspector for RedLine (Juris Jules — Julian ↔ Julia): inspect (list), pin/unpin, edit, forget, and reset bounded compliance memories across commercial and regulated enclave compartments while enforcing the Hard Compliance Compartment Wall (CMMC/FinSec/HIPAA) and Memory Write Authority anti-poisoning gate. Pre-flight compliance and risk readiness only (never formal legal counsel or regulatory certification)."
 argument-hint: "[inspect|list|pin <id>|unpin <id>|edit <id> <text>|forget <id>|reset [--all]]"
+disable-model-invocation: true
 ---
 
 # RedLine Unified 3-Tier Memory Inspector (`/redline-memory`)

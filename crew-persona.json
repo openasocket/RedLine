@@ -2,15 +2,21 @@
   "schemaVersion": 1,
   "id": "redline",
   "handle": "RedLine",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "kind": "universal",
   "squad": "ops",
   "pipelinePriority": 110,
   "storeFile": ".redline.json",
   "wireEnvelope": "[REDLINE-REVIEW]",
   "alterEgos": [
-    { "id": "julian", "name": "Juris Julian" },
-    { "id": "julia", "name": "Juris Julia" }
+    {
+      "id": "julian",
+      "name": "Juris Julian"
+    },
+    {
+      "id": "julia",
+      "name": "Juris Julia"
+    }
   ],
   "themePosture": "dual-adaptive",
   "gates": [

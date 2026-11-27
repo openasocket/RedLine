@@ -1,4 +1,5 @@
 'use strict';
+const _act = require('./activation');
 // PreToolUse compliance, single-owner & anti-tampering guard for RedLine (Juris Jules).
 // Enforces:
 //   1. Immutable VIBES (.ai-audit/) & .crew.json read-only write-protection (defeating .. traversal)
@@ -18,6 +19,8 @@ const {
   crewConfigDir,
   recordGuardBlock,
   emitDeny,
+  stateDir,
+  defaultLevel,
 } = require('./lib');
 const { CREW_STORE_FILES, getSiblingStoreFiles } = require('./ensemble');
 const {
@@ -981,6 +984,13 @@ function evaluateGuard(input = {}, env = process.env) {
 async function main() {
   try {
     const input = await readInput();
+    const _sid = input.session_id || input.sessionId || '';
+    const _sDir = typeof stateDir === 'function' ? stateDir(process.env) : null;
+    const _actRes = _act.resolveActivation('redline', _sid, process.env, {
+      personaStateDir: _sDir,
+      defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
+    });
+    if (!_actRes.active) return;
     const res = evaluateGuard(input, process.env);
     if (res && res.decision === 'deny') {
       recordGuardBlock(

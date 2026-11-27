@@ -2,6 +2,7 @@
 name: redline-review
 description: "RedLine (Juris Jules — Julian ↔ Julia) Pre-Flight Compliance Review & Wire Emitter producing canonical [REDLINE-REVIEW], [CREW-PUSHBACK], and [CREW-SYNC] interop envelopes, updating .redline.json, appending BLOCK findings (<4096B LF-only) to .rainmaker-inbox.jsonl, and reading .ai-audit/ VIBES provenance read-only. Pre-flight compliance and risk readiness only (never formal legal counsel or regulatory certification)."
 argument-hint: "[scope|diff|pr|pushback|sync]"
+disable-model-invocation: true
 ---
 
 # RedLine Pre-Flight Review & Canonical Wire Emitter (`/redline-review`)
