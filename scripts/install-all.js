@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { syncCursorHarness, mergeCursorHooksJson } = require('./cursor-sync');
 const { randomBytes } = require('crypto');
 const {
   resolveCrewConfigDir,
@@ -36,6 +37,8 @@ const SYNC_ITEMS = Object.freeze([
   'plugin.json',
   'gemini-extension.json',
   '.claude-plugin',
+  '.cursor-plugin',
+  'rules',
   '.codex-plugin',
   '.github',
   '.grok-plugin',
@@ -1180,6 +1183,7 @@ function syncAllHarnesses(opts = {}) {
     }
     harnesses.push(result);
   }
+  harnesses.push(syncCursorHarness({ rootDir: repoRoot, pluginId: 'redline', version, env, home, dryRun, syncItems: SYNC_ITEMS }));
 
   const registry = registerPersonaPresence({
     repoRoot,
@@ -1268,6 +1272,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  syncCursorHarness,
+  mergeCursorHooksJson,
   PLUGIN_ID,
   PERSONA_MANIFEST_FILE,
   SYNC_ITEMS,

@@ -671,6 +671,13 @@ function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = proce
       detected.add(id);
       continue;
     }
+    // Cursor IDE / CLI (.cursor/plugins/<id> & .cursor/skills/<id>)
+    const _cursorBase = (env && env.CURSOR_CONFIG_DIR) ? path.resolve(String(env.CURSOR_CONFIG_DIR)) : path.join(home, '.cursor');
+    if (fs.existsSync(path.join(_cursorBase, 'plugins', id)) || fs.existsSync(path.join(_cursorBase, 'skills', id))) {
+      detected.add(id);
+      continue;
+    }
+
     if (cwd && storeFile && fs.existsSync(path.join(cwd, storeFile))) {
       detected.add(id);
     }

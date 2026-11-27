@@ -515,7 +515,7 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
     const cliJson = JSON.parse(cliProc.stdout);
     assert.equal(cliJson.plugin, 'redline');
     assert.equal(cliJson.dryRun, true);
-    assert.equal(cliJson.harnesses.length, 8);
+    assert.equal(cliJson.harnesses.length, 9);
     assert.equal(cliJson.registry.action, 'would-register');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
