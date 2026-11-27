@@ -1,0 +1,24 @@
+{
+  "name": "redline",
+  "displayName": "RedLine",
+  "version": "0.1.1",
+  "description": "Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.",
+  "author": {
+    "name": "redline contributors"
+  },
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "legal-readiness",
+    "privacy-parity",
+    "oss-license",
+    "gdpr",
+    "ccpa",
+    "platform-policy",
+    "crew-universe",
+    "vibes"
+  ],
+  "rules": "./rules",
+  "skills": "./skills",
+  "agents": "./agents",
+  "hooks": "./hooks/cursor-hooks.json"
+}
