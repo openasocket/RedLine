@@ -2,6 +2,7 @@
 name: redline-license
 description: "Branch 2 of RedLine (Juris Jules — Julian ↔ Julia): OSS License & Attribution Hygiene Scanner inspecting direct manifests, resolved lockfiles, vendored headers, fonts, and ML model weights; evaluating compound SPDX AND vs OR expressions; verifying LICENSE/NOTICE/THIRD_PARTY_LICENSES attribution; and escalating viral license traps. Pre-flight compliance and risk readiness only (never formal legal counsel or regulatory certification)."
 argument-hint: "[scope-or-lockfile|spdx|attributions]"
+disable-model-invocation: true
 ---
 
 # RedLine OSS License & Attribution Hygiene Scanner (`/redline-license`)

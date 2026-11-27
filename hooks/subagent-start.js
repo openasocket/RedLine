@@ -1,4 +1,6 @@
 'use strict';
+const _act = require('./activation');
+const { detectCrewEnsemble } = require('./ensemble');
 // SubagentStart lifecycle hook for RedLine (Juris Jules — Julian <-> Julia).
 // Honors REDLINE_SUBAGENTS=0; injects compact RedLine compliance floor ruleset,
 // active compartment wall posture, blocked SPDX license list, compact .redline.json
@@ -13,6 +15,8 @@ const {
   readLevel,
   readInput,
   emitContext,
+  stateDir,
+  defaultLevel,
 } = require('./lib');
 const {
   DEFAULT_LICENSE_POLICY,
@@ -120,6 +124,25 @@ function buildSubagentStartContext(input = {}, env = process.env) {
 async function main() {
   try {
     const input = await readInput();
+  const _sid = input.session_id || input.sessionId || '';
+  const _cwd0 = input.cwd || process.cwd();
+  const _ens0 = detectCrewEnsemble('redline', _cwd0, process.env);
+  if (_act.isSubagentUtilityOrSibling('redline', input, _ens0)) return;
+  const _selfSub = _act.isSubagentTargetingSelf('redline', input);
+  const _sDir = typeof stateDir === 'function' ? stateDir(process.env) : null;
+  const _actRes = _act.resolveActivation('redline', _sid, process.env, {
+    personaStateDir: _sDir,
+    defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
+  });
+  if (!_selfSub && !_actRes.active) return;
+  const level = _actRes.active ? _actRes.level : (typeof defaultLevel === 'function' && defaultLevel(process.env) !== 'off' ? defaultLevel(process.env) : 'full');
+  if (!_selfSub && _actRes.mode === 'crew') {
+    if (_ens0.isEnsembleLeader || (_ens0.installedPeers && _ens0.installedPeers.length <= 1)) {
+      const roster = _act.formatCrewRosterBanner(_ens0, level);
+      if (roster) emitContext('SubagentStart', roster);
+    }
+    return;
+  }
     const { text } = buildSubagentStartContext(input, process.env);
     if (text) {
       emitContext('SubagentStart', text);

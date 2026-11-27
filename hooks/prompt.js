@@ -1,4 +1,5 @@
 'use strict';
+const _act = require('./activation');
 // UserPromptSubmit interactive command router for RedLine (Juris Jules — Julian <-> Julia).
 // Parses /redline, /jules, /julian, /julia, $redline, @redline, and /redline-memory
 // commands for levels, personas, Zero-Noise scans, $CREW_CONFIG_DIR 3-Tier Memory
@@ -22,6 +23,7 @@ const {
   rules,
   detectCrewEnsemble,
   formatEnsembleRules,
+  stateDir,
 } = require('./lib');
 const { CREW_PIPELINE_ORDER } = require('./ensemble');
 const {
@@ -106,6 +108,20 @@ function parseMemoryArgs(argsText) {
 }
 
 function parseCommand(rawPrompt) {
+  const _rTrim = String(rawPrompt || '').trim();
+  const _rMatch = _rTrim.match(/^[/@$](?:redline(?::redline)?|juris|jules|julian|julia)(?:\s+([\s\S]+))?$/i);
+  if (_rMatch && _rMatch[1]) {
+    const _rRest = _rMatch[1].trim();
+    const _rToks = _rRest.split(/\s+/);
+    const _rSub = _rToks[0].toLowerCase();
+    if (_rToks.length === 1 && (_rSub === 'on' || _rSub === 'enable')) return { type: 'on' };
+    if (_rToks.length === 1 && _rSub === 'disable') return { type: 'off' };
+    if (_rToks.length === 1 && _rSub === 'status') return { action: 'status' };
+    const _knownRedline = new Set(['lite','full','paranoid','ultra','off','on','enable','disable','status','persona','julian','julia','review','license','privacy','ip','enclave','brief','crew','share','memory','signoff','waive']);
+    if (_rToks.length >= 2 && !_knownRedline.has(_rSub)) return { action: 'oneshot', prompt: _rRest };
+    const _rLvl = normalizeLevel(_rSub);
+    if (_rToks.length >= 2 && _rLvl && _rLvl !== 'off') return { action: 'oneshot', level: _rLvl, prompt: _rRest.slice(_rToks[0].length).trim() };
+  }
   if (typeof rawPrompt !== 'string') return null;
   const trimmed = rawPrompt.trim();
   if (!trimmed) return null;
@@ -422,9 +438,137 @@ function handlePromptInput(input = {}, env = process.env) {
   return handleSubcommand(parsed, cwd, sessionId, env);
 }
 
+
+function _buildActivationFullContext(input, env, ensembleInfo, level) {
+  try {
+    const ss = require('./session-start');
+    if (typeof ss.buildFullContext === 'function') {
+      const out = ss.buildFullContext(input, env, ensembleInfo, level);
+      if (out) return typeof out === 'string' ? out : (typeof out.text === 'string' ? out.text : '');
+    }
+    if (typeof ss.buildSessionStartContext === 'function') {
+      const out = ss.buildSessionStartContext(input, { ...(env || process.env), REDLINE_LEVEL: level });
+      if (out) return typeof out === 'string' ? out : (typeof out.text === 'string' ? out.text : '');
+    }
+    if (typeof ss.buildSessionContext === 'function') {
+      const out = ss.buildSessionContext(input, { ...(env || process.env), REDLINE_LEVEL: level });
+      if (out) return typeof out === 'string' ? out : (typeof out.text === 'string' ? out.text : '');
+    }
+  } catch { /* fallback to rules */ }
+  try {
+    return typeof formatEnsembleRules === 'function'
+      ? formatEnsembleRules(rules(level), ensembleInfo)
+      : rules(level);
+  } catch {
+    return '';
+  }
+}
+
+function _handleActivatedPrompt(input, env = process.env) {
+  const safeInput = input && typeof input === 'object' ? input : {};
+  const safeEnv = env || process.env;
+  const promptText = String(safeInput.prompt || '');
+  const sessionId = safeInput.session_id || safeInput.sessionId || '';
+  const cwd = safeInput.cwd || process.cwd();
+  const sDir = typeof stateDir === 'function' ? stateDir(safeEnv) : null;
+  const ensembleInfo = detectCrewEnsemble('redline', cwd, safeEnv);
+  const isLeader = Boolean(ensembleInfo.isEnsembleLeader || !ensembleInfo.installedPeers || ensembleInfo.installedPeers.length <= 1);
+  const defLvl = (typeof defaultLevel === 'function' && defaultLevel(safeEnv) !== 'off') ? defaultLevel(safeEnv) : 'full';
+
+  // 1. Global /crew on | /crew off | /crew status toggle
+  const crewCmd = _act.parseCrewCommand(promptText);
+  if (crewCmd) {
+    if (crewCmd.crewAction === 'on') {
+      _act.writeCrewSessionState(sessionId, { enabled: true, level: crewCmd.level || defLvl }, safeEnv);
+      _act.writePersonaSessionState('redline', sessionId, { enabled: null, oneShot: false, oneShotLevel: null }, safeEnv, sDir);
+      _act.clearHydrated('redline', sessionId, sDir);
+      return isLeader ? _act.formatCrewRosterBanner(ensembleInfo, crewCmd.level || defLvl) : '';
+    }
+    if (crewCmd.crewAction === 'off') {
+      _act.writeCrewSessionState(sessionId, { enabled: false }, safeEnv);
+      _act.writePersonaSessionState('redline', sessionId, { enabled: false, level: 'off', oneShot: false }, safeEnv, sDir);
+      _act.clearHydrated('redline', sessionId, sDir);
+      return isLeader
+        ? 'CREW MODE OFF for this session. All personas returned to standby (use /<persona> <prompt> for one-shot tasks, /<persona> on to enable one persona, or /crew on to re-enable Crew). Confirm in one short line.'
+        : '';
+    }
+    if (crewCmd.crewAction === 'status') {
+      return isLeader ? _act.formatCrewStatusBanner(ensembleInfo, sessionId, safeEnv) : '';
+    }
+  }
+
+  const cmd = parseCommand(promptText);
+  const actBefore = _act.resolveActivation('redline', sessionId, safeEnv, {
+    personaStateDir: sDir,
+    defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
+  });
+
+  // 2. Ordinary prompt (no /<persona> command)
+  if (!cmd) {
+    if (_act.isPersonaBranchSlash('redline', ["jules","julian","julia","juris"], promptText)) {
+      _act.writePersonaSessionState('redline', sessionId, { oneShot: true, oneShotLevel: actBefore.active ? actBefore.level : defLvl }, safeEnv, sDir);
+      return '';
+    }
+    _act.clearPersonaOneShot('redline', sessionId, safeEnv, sDir);
+    const act = _act.resolveActivation('redline', sessionId, safeEnv, {
+      personaStateDir: sDir,
+      defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
+    });
+    if (!act.active) return '';
+    if ((act.mode === 'crew' || act.mode === 'persona') && !_act.isHydrated('redline', sessionId, sDir) && _act.matchesPersonaRelevance('redline', promptText)) {
+      _act.markHydrated('redline', sessionId, sDir);
+      return _buildActivationFullContext(safeInput, safeEnv, ensembleInfo, act.level);
+    }
+    return '';
+  }
+
+  // 3. One-shot ("onesie-twosie") task invocation: /<id> <prompt>
+  if (typeof cmd === 'object' && cmd.action === 'oneshot') {
+    const oneLevel = cmd.level || (actBefore.active ? actBefore.level : defLvl);
+    _act.writePersonaSessionState('redline', sessionId, { oneShot: true, oneShotLevel: oneLevel }, safeEnv, sDir);
+    const fullCtx = _buildActivationFullContext(safeInput, safeEnv, ensembleInfo, oneLevel);
+    return _act.formatOneShotHeader('RedLine', 'redline', oneLevel) + (fullCtx ? '\n\n' + fullCtx : '');
+  }
+
+  // 4. Status query: /<id> status
+  if (typeof cmd === 'object' && cmd.action === 'status') {
+    return _act.formatPersonaStatusLine('RedLine', 'redline', actBefore);
+  }
+
+  // 5. Known subcommands (map, load, memory, triage, verify, persona, share, etc.)
+  if (typeof cmd === 'object' && cmd.action) {
+    return null; // delegate to native main() subcommand handler
+  }
+
+  // 6. Explicit enable / disable / level switch
+  if (cmd === 'off' || (cmd && cmd.type === 'off')) {
+    _act.writePersonaSessionState('redline', sessionId, { enabled: false, level: 'off', oneShot: false }, safeEnv, sDir);
+    _act.clearHydrated('redline', sessionId, sDir);
+    try { writeLevel(sessionId, 'off', safeEnv); } catch { /* best-effort */ }
+    return 'REDLINE MODE OFF for this session (returned to standby). Confirm in one short line.';
+  }
+  const _rlType = cmd && typeof cmd === 'object' ? (cmd.type === 'level' ? cmd.level : cmd.type) : cmd;
+  if (_rlType === 'on' || _rlType === 'lite' || _rlType === 'full' || _rlType === 'paranoid') {
+    const curLvl = actBefore.active ? actBefore.level : defLvl;
+    const next = _rlType === 'on' ? curLvl : _rlType;
+    _act.writePersonaSessionState('redline', sessionId, { enabled: true, level: next, oneShot: false }, safeEnv, sDir);
+    _act.markHydrated('redline', sessionId, sDir);
+    try { writeLevel(sessionId, next, safeEnv); } catch { /* best-effort */ }
+    const activeRules = typeof formatEnsembleRules === 'function' ? formatEnsembleRules(rules(next), ensembleInfo) : rules(next);
+    return _act.formatPersonaEnabledHeader('RedLine', 'redline', next) + '\n\n' + activeRules;
+  }
+
+  return null;
+}
+
 async function main() {
   try {
     const input = await readInput();
+  const _activatedOut = _handleActivatedPrompt(input, process.env);
+  if (_activatedOut !== null) {
+    if (_activatedOut) emitContext('UserPromptSubmit', _activatedOut);
+    return;
+  }
     const text = handlePromptInput(input, process.env);
     if (text) {
       emitContext('UserPromptSubmit', text);

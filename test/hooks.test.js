@@ -52,10 +52,12 @@ function makeIsolatedEnv(tmpDir, extra = {}) {
 
 function runHookProcess(hookRelPath, payload, env) {
   const hookAbs = path.join(REPO_ROOT, hookRelPath);
+  const effEnv = { ...(env || {}) };
+  if (!effEnv.CREW_ACTIVE_PERSONA && !effEnv.CREW_SOLO_PERSONA && !effEnv.CREW_ENABLED && !effEnv.REDLINE_LEVEL) effEnv.CREW_ACTIVE_PERSONA = 'redline';
   return spawnSync(process.execPath, [hookAbs], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
-    env,
+    env: effEnv,
     shell: false,
     timeout: 10000,
   });

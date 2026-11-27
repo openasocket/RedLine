@@ -2,6 +2,7 @@
 name: redline-regulatory
 description: "Branch 3 of RedLine (Juris Jules — Julian ↔ Julia): GDPR/CCPA & Platform Policy Pre-Flight Auditor inspecting opt-in consent gates, data-subject export & real cascading deletion, retention TTL jobs, minors/COPPA age gates, cross-border transfer notes, Apple App Store Review Guidelines, Google Play Data Safety, and Stripe billing/restricted/webhook rules. Pre-flight compliance and risk readiness only (never formal legal counsel or regulatory certification)."
 argument-hint: "[gdpr|ccpa|app-store|google-play|stripe|all]"
+disable-model-invocation: true
 ---
 
 # RedLine Regulatory & Platform Policy Pre-Flight Auditor (`/redline-regulatory`)
