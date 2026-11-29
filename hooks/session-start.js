@@ -32,6 +32,10 @@ const {
   HARD_MEMORY_MAX_TOKENS,
   selectRelevantMemories,
 } = require('./memory');
+const {
+  evaluateToolingRuntime,
+  buildToolingContextLine,
+} = require('./tooling');
 
 function resolveMemoryBudget(env = process.env) {
   const raw = Number(env.REDLINE_MEMORY_MAX_TOKENS);
@@ -100,7 +104,15 @@ function buildSessionStartContext(input = {}, env = process.env) {
     });
   } catch { /* never block session start on unreadable memory */ }
 
+  let tooling = null;
+  let toolingLine = '';
+  try {
+    tooling = evaluateToolingRuntime({ cwd, env });
+    toolingLine = buildToolingContextLine(tooling);
+  } catch { /* never block session start on unreadable tooling config */ }
+
   const sections = [formattedRules];
+  if (toolingLine) sections.push(toolingLine);
   if (storeDigest) sections.push(storeDigest);
   if (memoryDigest) sections.push(memoryDigest);
 
@@ -109,6 +121,7 @@ function buildSessionStartContext(input = {}, env = process.env) {
     persona,
     compartment,
     ensembleInfo,
+    tooling,
     storeDigest,
     memoryDigest,
     text: sections.filter(Boolean).join('\n\n'),

@@ -22,7 +22,7 @@ function readJson(relPath) {
 }
 
 function makeTempDir(prefix = 'redline-portable-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
 }
 
 // ============================================================================
@@ -75,6 +75,11 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
   const ghPlugin = readJson('.github/plugin/plugin.json');
   const rootPlugin = readJson('plugin.json');
   const skillsPlugin = readJson('skills/plugin.json');
+
+  assert.equal(claudePlugin.version, pkg.version);
+  assert.equal(codexPlugin.version, pkg.version);
+  assert.equal(ghPlugin.version, pkg.version);
+  assert.equal(geminiExt.version, pkg.version);
 
   assert.equal(pkg.description, SHARED_PITCH);
   assert.equal(claudePlugin.description, SHARED_PITCH);

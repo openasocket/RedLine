@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+
+const { migrateCodexConfig } = require('./codex-config');
 // Hermetic cross-platform 8-harness installer & cache pruner for RedLine (Juris Jules).
 // Zero external dependencies (Node >=18 built-ins only).
 // Security invariants:
@@ -20,6 +22,12 @@ const {
   resolveCrewConfigDir,
   readSafeDescriptorFile,
 } = require('../hooks/ensemble');
+const {
+  normalizeToolingMode,
+  resolveToolingPolicy,
+  writeLocalRedlineToolingConfig,
+  evaluateToolingRuntime,
+} = require('../hooks/tooling');
 
 const PLUGIN_ID = 'redline';
 const PERSONA_MANIFEST_FILE = 'crew-persona.json';
@@ -924,6 +932,16 @@ function syncAllHarnesses(opts = {}) {
   const noPull = Boolean(opts.noPull || dryRun);
   const version = readPluginVersion(repoRoot);
 
+  // Validate & resolve tri-state tooling policy (CLI > env > Crew registry > local config > auto)
+  // before mutating any harness state so invalid values fail closed.
+  const toolingPolicy = resolveToolingPolicy({
+    sloptimizeMode: opts.sloptimizeMode,
+    graphNavigationMode: opts.graphNavigationMode,
+    env,
+    homeDir: home,
+    preferLocalBeforeRegistry: false,
+  });
+
   const claudeRoot = env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, '.claude');
   const codexRoot = env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex');
   const copilotRoot = path.join(home, '.copilot');
@@ -990,6 +1008,7 @@ function syncAllHarnesses(opts = {}) {
   // 2. OpenAI Codex
   {
     const bin = findBinaryOnPath('codex', env);
+    migrateCodexConfig({ home, env, binary: bin, dryRun });
     const detected = fs.existsSync(codexRoot) || Boolean(bin);
     const marketplaceDest = path.join(codexRoot, 'plugins', 'marketplaces', PLUGIN_ID);
     const cacheDest = path.join(codexRoot, 'plugins', 'cache', PLUGIN_ID, PLUGIN_ID, version);
@@ -1192,6 +1211,24 @@ function syncAllHarnesses(opts = {}) {
     dryRun,
   });
 
+  const persistedTooling = writeLocalRedlineToolingConfig(toolingPolicy, {
+    env,
+    homeDir: home,
+    dryRun,
+  });
+
+  const toolingIntegration = {
+    sloptimize: persistedTooling.toolingIntegration.sloptimize,
+    graphNavigation: persistedTooling.toolingIntegration.graphNavigation,
+    sloptimizeSource: toolingPolicy.sloptimizeSource,
+    graphNavigationSource: toolingPolicy.graphNavigationSource,
+    sloptimizePromptPath: persistedTooling.toolingIntegration.sloptimizePromptPath,
+    graphNavigationPromptPath: persistedTooling.toolingIntegration.graphNavigationPromptPath,
+    stDisabled: toolingPolicy.stDisabled,
+    configPath: persistedTooling.configPath,
+    action: persistedTooling.action,
+  };
+
   const detectedCount = harnesses.filter((h) => h.detected).length;
   const syncedCount = harnesses.filter((h) => h.action === 'synced' || h.action === 'would-sync').length;
   const totalPruned = harnesses.reduce((acc, h) => acc + h.pruned.length, 0);
@@ -1204,6 +1241,7 @@ function syncAllHarnesses(opts = {}) {
     pullStatus,
     syncItems: [...SYNC_ITEMS],
     registry,
+    toolingIntegration,
     summary: {
       totalHarnesses: harnesses.length,
       detected: detectedCount,
@@ -1225,6 +1263,12 @@ function formatSyncReport(report) {
       `Crew Registry: ${report.registry.action} -> ${report.registry.descriptorPath} (presence: ${report.registry.presencePath})`
     );
   }
+  if (report.toolingIntegration) {
+    const ti = report.toolingIntegration;
+    lines.push(
+      `Tooling Policy: sloptimize=${ti.sloptimize} (${ti.sloptimizeSource}), graph-nav=${ti.graphNavigation} (${ti.graphNavigationSource}) [${ti.action} -> ${ti.configPath}]`
+    );
+  }
   for (const h of report.harnesses) {
     const pruneNote = h.pruned.length > 0 ? ` (pruned ${h.pruned.length})` : '';
     const fileNote = h.copiedCount > 0 ? ` [${h.copiedCount} files]` : '';
@@ -1234,7 +1278,15 @@ function formatSyncReport(report) {
 }
 
 function parseCliArgs(argv = []) {
-  const opts = { dryRun: false, check: false, json: false, noPull: false, help: false };
+  const opts = {
+    dryRun: false,
+    check: false,
+    json: false,
+    noPull: false,
+    help: false,
+    sloptimizeMode: undefined,
+    graphNavigationMode: undefined,
+  };
   for (const arg of argv) {
     if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--check') {
@@ -1242,24 +1294,59 @@ function parseCliArgs(argv = []) {
       opts.dryRun = true;
     } else if (arg === '--json') opts.json = true;
     else if (arg === '--no-pull') opts.noPull = true;
-    else if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
+    else if (arg === '--no-sloptimize') opts.sloptimizeMode = 'disabled';
+    else if (arg.startsWith('--sloptimize=')) {
+      const raw = arg.slice('--sloptimize='.length);
+      if (!raw.trim()) {
+        throw new Error('Invalid --sloptimize: expected auto, enabled, or disabled');
+      }
+      opts.sloptimizeMode = normalizeToolingMode(raw, '--sloptimize');
+    } else if (arg === '--graph-nav') opts.graphNavigationMode = 'enabled';
+    else if (arg === '--no-graph-nav') opts.graphNavigationMode = 'disabled';
+    else if (arg.startsWith('--graph-nav=')) {
+      const raw = arg.slice('--graph-nav='.length);
+      if (!raw.trim()) {
+        throw new Error('Invalid --graph-nav: expected auto, enabled, or disabled');
+      }
+      opts.graphNavigationMode = normalizeToolingMode(raw, '--graph-nav');
+    } else if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg.startsWith('-')) {
+      throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
+    }
   }
   return opts;
 }
 
 function main() {
-  const cli = parseCliArgs(process.argv.slice(2));
+  let cli;
+  try {
+    cli = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`${err && err.message ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+    return;
+  }
   if (cli.help) {
     process.stdout.write(
-      'Usage: node scripts/install-all.js [--dry-run] [--check] [--json] [--no-pull]\n'
+      'Usage: node scripts/install-all.js [--dry-run] [--check] [--json] [--no-pull] [--sloptimize[=auto|enabled|disabled]] [--no-sloptimize] [--graph-nav[=auto|enabled|disabled]] [--no-graph-nav]\n'
     );
     return;
   }
-  const report = syncAllHarnesses({
-    dryRun: cli.dryRun,
-    check: cli.check,
-    noPull: cli.noPull,
-  });
+  let report;
+  try {
+    report = syncAllHarnesses({
+      dryRun: cli.dryRun,
+      check: cli.check,
+      noPull: cli.noPull,
+      sloptimizeMode: cli.sloptimizeMode,
+      graphNavigationMode: cli.graphNavigationMode,
+    });
+  } catch (err) {
+    process.stderr.write(`${err && err.message ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+    return;
+  }
   if (cli.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
@@ -1282,6 +1369,9 @@ module.exports = {
   resolveCrewConfigDir,
   loadPersonaManifest,
   registerPersonaPresence,
+  normalizeToolingMode,
+  resolveToolingPolicy,
+  evaluateToolingRuntime,
   resolveCmdShim,
   buildSafeSpawnSpec,
   scrubChildEnv,
