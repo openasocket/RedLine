@@ -28,6 +28,12 @@ const {
   writeLocalRedlineToolingConfig,
   evaluateToolingRuntime,
 } = require('../hooks/tooling');
+const {
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
+} = require('./antigravity-mode');
 
 const PLUGIN_ID = 'redline';
 const PERSONA_MANIFEST_FILE = 'crew-persona.json';
@@ -941,6 +947,7 @@ function syncAllHarnesses(opts = {}) {
     homeDir: home,
     preferLocalBeforeRegistry: false,
   });
+  const antigravityMode = resolveAntigravityMode(opts, env);
 
   const claudeRoot = env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, '.claude');
   const codexRoot = env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex');
@@ -1105,10 +1112,20 @@ function syncAllHarnesses(opts = {}) {
       targets: [dest],
       copiedCount: 0,
       pruned: [],
+      ...(detected ? { antigravityMode } : {}),
     };
     if (detected) {
       const files = copyTreeFiltered(repoRoot, dest, { dryRun });
       result.copiedCount = files.length;
+      if (!dryRun && fs.existsSync(dest)) {
+        result.antigravityPluginMode = applyAntigravityPluginMode(dest, antigravityMode);
+        result.antigravityGlobalRule = syncAntigravityGlobalRule(home, antigravityMode);
+        if (result.antigravityGlobalRule && result.antigravityGlobalRule.path) {
+          result.targets.push(result.antigravityGlobalRule.path);
+        }
+      } else if (dryRun) {
+        result.targets.push(path.join(geminiRoot, 'GEMINI.md'));
+      }
     }
     harnesses.push(result);
   }
@@ -1239,6 +1256,7 @@ function syncAllHarnesses(opts = {}) {
     dryRun,
     checkOnly,
     pullStatus,
+    antigravityMode,
     syncItems: [...SYNC_ITEMS],
     registry,
     toolingIntegration,
@@ -1269,10 +1287,14 @@ function formatSyncReport(report) {
       `Tooling Policy: sloptimize=${ti.sloptimize} (${ti.sloptimizeSource}), graph-nav=${ti.graphNavigation} (${ti.graphNavigationSource}) [${ti.action} -> ${ti.configPath}]`
     );
   }
+  if (report.antigravityMode) {
+    lines.push(`Antigravity Mode: ${report.antigravityMode}`);
+  }
   for (const h of report.harnesses) {
     const pruneNote = h.pruned.length > 0 ? ` (pruned ${h.pruned.length})` : '';
     const fileNote = h.copiedCount > 0 ? ` [${h.copiedCount} files]` : '';
-    lines.push(`  - ${h.name} (${h.id}): ${h.action}${fileNote}${pruneNote}`);
+    const modeNote = h.antigravityMode ? ` (mode=${h.antigravityMode})` : '';
+    lines.push(`  - ${h.name} (${h.id}): ${h.action}${fileNote}${modeNote}${pruneNote}`);
   }
   return lines.join('\n');
 }
@@ -1286,6 +1308,7 @@ function parseCliArgs(argv = []) {
     help: false,
     sloptimizeMode: undefined,
     graphNavigationMode: undefined,
+    antigravityMode: undefined,
   };
   for (const arg of argv) {
     if (arg === '--dry-run') opts.dryRun = true;
@@ -1310,6 +1333,15 @@ function parseCliArgs(argv = []) {
         throw new Error('Invalid --graph-nav: expected auto, enabled, or disabled');
       }
       opts.graphNavigationMode = normalizeToolingMode(raw, '--graph-nav');
+    } else if (arg === '--antigravity-skills') opts.antigravityMode = 'skills';
+    else if (arg === '--antigravity-agents') opts.antigravityMode = 'agents';
+    else if (arg === '--antigravity-mode') {
+      normalizeAntigravityMode('', '--antigravity-mode', { requireValue: true });
+    } else if (arg.startsWith('--antigravity-mode=')) {
+      const raw = arg.slice('--antigravity-mode='.length);
+      opts.antigravityMode = normalizeAntigravityMode(raw, '--antigravity-mode', {
+        requireValue: true,
+      });
     } else if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg.startsWith('-')) {
       throw new Error(`Unknown installer option: ${String(arg).slice(0, 80)}`);
@@ -1329,7 +1361,7 @@ function main() {
   }
   if (cli.help) {
     process.stdout.write(
-      'Usage: node scripts/install-all.js [--dry-run] [--check] [--json] [--no-pull] [--sloptimize[=auto|enabled|disabled]] [--no-sloptimize] [--graph-nav[=auto|enabled|disabled]] [--no-graph-nav]\n'
+      'Usage: node scripts/install-all.js [--dry-run] [--check] [--json] [--no-pull] [--sloptimize[=auto|enabled|disabled]] [--no-sloptimize] [--graph-nav[=auto|enabled|disabled]] [--no-graph-nav] [--antigravity-mode=<skills|agents>] [--antigravity-skills] [--antigravity-agents]\n'
     );
     return;
   }
@@ -1341,6 +1373,7 @@ function main() {
       noPull: cli.noPull,
       sloptimizeMode: cli.sloptimizeMode,
       graphNavigationMode: cli.graphNavigationMode,
+      antigravityMode: cli.antigravityMode,
     });
   } catch (err) {
     process.stderr.write(`${err && err.message ? err.message : String(err)}\n`);
@@ -1372,6 +1405,10 @@ module.exports = {
   normalizeToolingMode,
   resolveToolingPolicy,
   evaluateToolingRuntime,
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
   resolveCmdShim,
   buildSafeSpawnSpec,
   scrubChildEnv,
