@@ -496,8 +496,14 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
     assert.equal(fs.existsSync(path.join(fakeHome, '.codex', 'plugins', 'cache', 'plugin-install-stale-123')), false);
     assert.equal(fs.existsSync(path.join(fakeHome, '.codex', 'plugins', 'cache', 'redline', 'plugin-install-old-456')), false);
     const codexToml = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
+    const expectedCodexMp = path
+      .join(fakeHome, '.codex', 'plugins', 'marketplaces', 'redline')
+      .replace(/\\/g, '\\\\');
     assert.ok(codexToml.includes('[plugins."neckbeard@neckbeard"]'));
     assert.ok(codexToml.includes('[marketplaces.redline]'));
+    assert.ok(codexToml.includes('source_type = "local"'));
+    assert.ok(codexToml.includes(`source = "${expectedCodexMp}"`));
+    assert.equal(/^\s*path\s*=/m.test(codexToml), false, 'Codex config must not emit obsolete path key');
     assert.ok(codexToml.includes('[plugins."redline@redline"]'));
 
     // Grok verified & duplicate folder + duplicate registry key pruned while sibling preserved
