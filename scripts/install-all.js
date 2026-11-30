@@ -569,48 +569,585 @@ function escapeTomlString(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function upsertTomlSection(tomlContent, headerLine, bodyLines) {
-  const normalized = String(tomlContent || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized ? normalized.split('\n') : [];
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+function parseTomlScalarString(rawValue) {
+  const s = String(rawValue || '').trim();
+  if (s.length < 2) return null;
+  if (s[0] === "'" && s[s.length - 1] === "'") {
+    return s.slice(1, -1);
+  }
+  if (s[0] === '"' && s[s.length - 1] === '"') {
+    try {
+      const normalized = s.replace(/\\U([0-9a-fA-F]{8})/g, (_, hex) =>
+        String.fromCodePoint(parseInt(hex, 16))
+      );
+      return JSON.parse(normalized);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
-  let secStart = -1;
-  let secEnd = lines.length;
+function splitTomlKeyPath(rawKeyPath) {
+  const s = String(rawKeyPath || '').trim();
+  if (!s) return null;
+  const segments = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i])) i += 1;
+    if (i >= s.length) break;
+    if (s[i] === '"' || s[i] === "'") {
+      const quote = s[i];
+      let j = i + 1;
+      while (j < s.length) {
+        if (quote === '"' && s[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (s[j] === quote) break;
+        j += 1;
+      }
+      if (j >= s.length) return null;
+      const parsed = parseTomlScalarString(s.slice(i, j + 1));
+      if (parsed === null) return null;
+      segments.push(parsed);
+      i = j + 1;
+    } else {
+      let j = i;
+      while (j < s.length && /[A-Za-z0-9_-]/.test(s[j])) j += 1;
+      if (j === i) return null;
+      segments.push(s.slice(i, j));
+      i = j;
+    }
+    while (i < s.length && /\s/.test(s[i])) i += 1;
+    if (i < s.length) {
+      if (s[i] !== '.') return null;
+      i += 1;
+    }
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+function parseTomlTableHeader(cleanLine) {
+  const trimmed = String(cleanLine || '').trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+  const isArrayTable = trimmed.startsWith('[[') && trimmed.endsWith(']]');
+  const inner = isArrayTable ? trimmed.slice(2, -2) : trimmed.slice(1, -1);
+  const segments = splitTomlKeyPath(inner);
+  if (!segments) return null;
+  return { isArrayTable, segments };
+}
+
+function parseTomlAssignmentLine(cleanLine) {
+  const s = String(cleanLine || '');
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  let eqIdx = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inDouble) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '=' && !inDouble && !inSingle) {
+      eqIdx = i;
+      break;
+    }
+  }
+  if (eqIdx <= 0) return null;
+  const keySegments = splitTomlKeyPath(s.slice(0, eqIdx));
+  if (!keySegments) return null;
+  const rawValue = s.slice(eqIdx + 1).trim();
+  if (!rawValue) return null;
+  return {
+    keySegments,
+    rawValue,
+    stringValue: parseTomlScalarString(rawValue),
+  };
+}
+
+function scanTomlLines(lines) {
+  let multilineDelim = null;
+  const meta = [];
   for (let i = 0; i < lines.length; i++) {
-    const clean = stripTomlCommentOutsideQuotes(lines[i]).trim();
-    if (/^\[[^\]]+\]$/.test(clean)) {
-      if (clean === headerLine) {
-        secStart = i;
-      } else if (secStart >= 0) {
-        secEnd = i;
+    const line = lines[i];
+    const startedInMultiline = multilineDelim !== null;
+    let inDouble = false;
+    let inSingle = false;
+    let escaped = false;
+    let clean = '';
+
+    for (let j = 0; j < line.length; j++) {
+      if (multilineDelim) {
+        if (multilineDelim === '"""' && line[j] === '\\') {
+          j += 1;
+          continue;
+        }
+        if (line.startsWith(multilineDelim, j)) {
+          multilineDelim = null;
+          j += 2;
+        }
+        continue;
+      }
+      const ch = line[j];
+      if (escaped) {
+        escaped = false;
+        clean += ch;
+        continue;
+      }
+      if (ch === '\\' && inDouble) {
+        escaped = true;
+        clean += ch;
+        continue;
+      }
+      if (!inDouble && !inSingle) {
+        if (line.startsWith('"""', j)) {
+          multilineDelim = '"""';
+          clean += '"""';
+          j += 2;
+          continue;
+        }
+        if (line.startsWith("'''", j)) {
+          multilineDelim = "'''";
+          clean += "'''";
+          j += 2;
+          continue;
+        }
+        if (ch === '#') break;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        clean += ch;
+        continue;
+      }
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+        clean += ch;
+        continue;
+      }
+      clean += ch;
+    }
+
+    const header = !startedInMultiline ? parseTomlTableHeader(clean) : null;
+    meta.push({ startedInMultiline, clean, header });
+  }
+  return meta;
+}
+
+function findTomlSectionBounds(lines, meta, predicate) {
+  let start = -1;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const header = meta[i].header;
+    if (!header) continue;
+    if (start === -1) {
+      if (!header.isArrayTable && predicate(header.segments)) {
+        start = i;
+      }
+    } else {
+      end = i;
+      break;
+    }
+  }
+  return start >= 0 ? { start, end } : null;
+}
+
+function splitInlineTomlTableEntries(rawInline) {
+  const trimmed = String(rawInline || '').trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  const inner = trimmed.slice(1, -1);
+  const entries = [];
+  let current = '';
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (escaped) {
+      escaped = false;
+      current += ch;
+      continue;
+    }
+    if (ch === '\\' && inDouble) {
+      escaped = true;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += ch;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      current += ch;
+      continue;
+    }
+    if (!inDouble && !inSingle) {
+      if (ch === '[') bracketDepth += 1;
+      else if (ch === ']') bracketDepth -= 1;
+      else if (ch === '{') braceDepth += 1;
+      else if (ch === '}') braceDepth -= 1;
+      else if (ch === ',' && bracketDepth === 0 && braceDepth === 0) {
+        if (current.trim()) entries.push(current.trim());
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim()) entries.push(current.trim());
+  return entries;
+}
+
+function resolveCodexMarketplaceRepair(state, marketplacePath) {
+  const { sourceType, source, legacyPath, hasPathKey } = state;
+  const isValidGit =
+    sourceType === 'git' && Boolean(source) && source !== 'local' && !hasPathKey;
+  const isValidLocal =
+    sourceType === 'local' && Boolean(source) && source !== 'local' && !hasPathKey;
+  if (isValidGit || isValidLocal) {
+    return { needsRepair: false };
+  }
+
+  let nextSourceType = 'local';
+  let nextSource = marketplacePath;
+
+  if (sourceType === 'git') {
+    if (source && source !== 'local') {
+      nextSourceType = 'git';
+      nextSource = source;
+    } else if (legacyPath && legacyPath !== 'local') {
+      nextSourceType = 'local';
+      nextSource = legacyPath;
+    }
+  } else if (sourceType === 'local') {
+    nextSourceType = 'local';
+    if (source && source !== 'local') nextSource = source;
+    else if (legacyPath && legacyPath !== 'local') nextSource = legacyPath;
+  } else if (source && /^(?:https?:\/\/|ssh:\/\/|git@)/i.test(source)) {
+    nextSourceType = 'git';
+    nextSource = source;
+  } else {
+    nextSourceType = 'local';
+    if (legacyPath && legacyPath !== 'local') nextSource = legacyPath;
+    else if (source && source !== 'local') nextSource = source;
+  }
+
+  return {
+    needsRepair: true,
+    sourceType: nextSourceType,
+    source: nextSource,
+  };
+}
+
+function repairCodexMarketplaceInlineTable(rawInline, marketplacePath) {
+  const rawEntries = splitInlineTomlTableEntries(rawInline);
+  if (!rawEntries) return null;
+  const parsedEntries = rawEntries.map((entry) => ({
+    raw: entry,
+    parsed: parseTomlAssignmentLine(entry),
+  }));
+  const state = {
+    sourceType: null,
+    source: null,
+    legacyPath: null,
+    hasPathKey: false,
+  };
+  let insertIdx = -1;
+  const kept = [];
+  for (const item of parsedEntries) {
+    const key =
+      item.parsed && item.parsed.keySegments.length === 1 ? item.parsed.keySegments[0] : null;
+    if (key === 'source_type' || key === 'source' || key === 'path') {
+      if (insertIdx === -1) insertIdx = kept.length;
+      if (key === 'source_type') state.sourceType = item.parsed.stringValue;
+      else if (key === 'source') state.source = item.parsed.stringValue;
+      else if (key === 'path') {
+        state.hasPathKey = true;
+        state.legacyPath = item.parsed.stringValue;
+      }
+      continue;
+    }
+    kept.push(item.raw);
+  }
+  const decision = resolveCodexMarketplaceRepair(state, marketplacePath);
+  if (!decision.needsRepair) return { changed: false, value: rawInline };
+  const managed = [
+    `source_type = "${decision.sourceType}"`,
+    `source = "${escapeTomlString(decision.source)}"`,
+  ];
+  if (insertIdx === -1) kept.unshift(...managed);
+  else kept.splice(insertIdx, 0, ...managed);
+  return { changed: true, value: `{ ${kept.join(', ')} }` };
+}
+
+function mergeCodexConfigToml(tomlContent, marketplacePath, pluginId = PLUGIN_ID) {
+  const rawInput = String(tomlContent || '');
+  const normalized = rawInput.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let lines = normalized ? normalized.split('\n') : [];
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  let changed = false;
+
+  // 1. Ensure/repair [marketplaces.<pluginId>] (preserves valid local/Git entries)
+  let meta = scanTomlLines(lines);
+  const mpSection = findTomlSectionBounds(
+    lines,
+    meta,
+    (segs) => segs.length === 2 && segs[0] === 'marketplaces' && segs[1] === pluginId
+  );
+
+  if (mpSection) {
+    const body = lines.slice(mpSection.start + 1, mpSection.end);
+    const trailingBlanks = [];
+    while (body.length > 0 && body[body.length - 1].trim() === '') {
+      trailingBlanks.unshift(body.pop());
+    }
+
+    const state = {
+      sourceType: null,
+      source: null,
+      legacyPath: null,
+      hasPathKey: false,
+    };
+    const keptBody = [];
+    let firstManagedIdx = -1;
+
+    for (let idx = 0; idx < body.length; idx++) {
+      const lineIdx = mpSection.start + 1 + idx;
+      const parsed = !meta[lineIdx].startedInMultiline
+        ? parseTomlAssignmentLine(meta[lineIdx].clean)
+        : null;
+      const key = parsed && parsed.keySegments.length === 1 ? parsed.keySegments[0] : null;
+      if (key === 'source_type' || key === 'source' || key === 'path') {
+        if (firstManagedIdx === -1) firstManagedIdx = keptBody.length;
+        if (key === 'source_type') state.sourceType = parsed.stringValue;
+        else if (key === 'source') state.source = parsed.stringValue;
+        else if (key === 'path') {
+          state.hasPathKey = true;
+          state.legacyPath = parsed.stringValue;
+        }
+        continue;
+      }
+      keptBody.push(body[idx]);
+    }
+
+    const decision = resolveCodexMarketplaceRepair(state, marketplacePath);
+    if (decision.needsRepair) {
+      const repairedLines = [
+        `source_type = "${decision.sourceType}"`,
+        `source = "${escapeTomlString(decision.source)}"`,
+      ];
+      if (firstManagedIdx === -1) keptBody.unshift(...repairedLines);
+      else keptBody.splice(firstManagedIdx, 0, ...repairedLines);
+
+      const sep =
+        mpSection.end < lines.length
+          ? trailingBlanks.length > 0
+            ? trailingBlanks
+            : ['']
+          : [];
+      lines = [
+        ...lines.slice(0, mpSection.start + 1),
+        ...keptBody,
+        ...sep,
+        ...lines.slice(mpSection.end),
+      ];
+      changed = true;
+    }
+  } else {
+    // Check for inline or dotted marketplaces.<pluginId> definitions before appending a new table
+    const firstHeaderIdx = meta.findIndex((m) => m.header !== null);
+    const rootEnd = firstHeaderIdx === -1 ? lines.length : firstHeaderIdx;
+    const mpRootSection = findTomlSectionBounds(
+      lines,
+      meta,
+      (segs) => segs.length === 1 && segs[0] === 'marketplaces'
+    );
+    const scopes = [
+      { start: 0, end: rootEnd, prefix: ['marketplaces', pluginId] },
+      ...(mpRootSection
+        ? [{ start: mpRootSection.start + 1, end: mpRootSection.end, prefix: [pluginId] }]
+        : []),
+    ];
+
+    let handledInlineOrDotted = false;
+    for (const scope of scopes) {
+      const dottedIndices = [];
+      const state = { sourceType: null, source: null, legacyPath: null, hasPathKey: false };
+      let inlineIdx = -1;
+      let inlineParsed = null;
+
+      for (let i = scope.start; i < scope.end; i++) {
+        if (meta[i].startedInMultiline) continue;
+        const parsed = parseTomlAssignmentLine(meta[i].clean);
+        if (!parsed) continue;
+        const segs = parsed.keySegments;
+        const matchesPrefix =
+          segs.length >= scope.prefix.length &&
+          scope.prefix.every((p, idx) => segs[idx] === p);
+        if (!matchesPrefix) continue;
+
+        if (segs.length === scope.prefix.length) {
+          inlineIdx = i;
+          inlineParsed = parsed;
+        } else if (segs.length === scope.prefix.length + 1) {
+          const subKey = segs[scope.prefix.length];
+          if (subKey === 'source_type' || subKey === 'source' || subKey === 'path') {
+            dottedIndices.push(i);
+            if (subKey === 'source_type') state.sourceType = parsed.stringValue;
+            else if (subKey === 'source') state.source = parsed.stringValue;
+            else if (subKey === 'path') {
+              state.hasPathKey = true;
+              state.legacyPath = parsed.stringValue;
+            }
+          }
+        }
+      }
+
+      if (inlineIdx >= 0 && inlineParsed) {
+        handledInlineOrDotted = true;
+        const repaired = repairCodexMarketplaceInlineTable(inlineParsed.rawValue, marketplacePath);
+        if (repaired && repaired.changed) {
+          const eqIdx = lines[inlineIdx].indexOf('=');
+          const lhs = lines[inlineIdx].slice(0, eqIdx).trimEnd();
+          lines[inlineIdx] = `${lhs} = ${repaired.value}`;
+          changed = true;
+        }
+        break;
+      }
+
+      if (dottedIndices.length > 0) {
+        handledInlineOrDotted = true;
+        const decision = resolveCodexMarketplaceRepair(state, marketplacePath);
+        if (decision.needsRepair) {
+          const keyPrefix = scope.prefix.join('.');
+          const insertAt = dottedIndices[0];
+          const removeSet = new Set(dottedIndices);
+          const nextLines = [];
+          for (let i = 0; i < lines.length; i++) {
+            if (i === insertAt) {
+              nextLines.push(`${keyPrefix}.source_type = "${decision.sourceType}"`);
+              nextLines.push(`${keyPrefix}.source = "${escapeTomlString(decision.source)}"`);
+            }
+            if (!removeSet.has(i)) nextLines.push(lines[i]);
+          }
+          lines = nextLines;
+          changed = true;
+        }
         break;
       }
     }
+
+    if (!handledInlineOrDotted) {
+      while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+      if (lines.length > 0) lines.push('');
+      lines.push(
+        `[marketplaces.${pluginId}]`,
+        'source_type = "local"',
+        `source = "${escapeTomlString(marketplacePath)}"`
+      );
+      changed = true;
+    }
   }
 
-  if (secStart >= 0) {
-    const next = [
-      ...lines.slice(0, secStart),
-      headerLine,
-      ...bodyLines,
-      ...(secEnd < lines.length ? [''] : []),
-      ...lines.slice(secEnd),
-    ];
-    return next.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '') + '\n';
+  // 2. Ensure [plugins."<pluginId>@<pluginId>"] exists while preserving existing enabled state
+  meta = scanTomlLines(lines);
+  const pluginKey = `${pluginId}@${pluginId}`;
+  const pluginSection = findTomlSectionBounds(
+    lines,
+    meta,
+    (segs) => segs.length === 2 && segs[0] === 'plugins' && segs[1] === pluginKey
+  );
+
+  if (pluginSection) {
+    let hasEnabled = false;
+    for (let i = pluginSection.start + 1; i < pluginSection.end; i++) {
+      if (meta[i].startedInMultiline) continue;
+      const parsed = parseTomlAssignmentLine(meta[i].clean);
+      if (parsed && parsed.keySegments.length === 1 && parsed.keySegments[0] === 'enabled') {
+        hasEnabled = true;
+        break;
+      }
+    }
+    if (!hasEnabled) {
+      const body = lines.slice(pluginSection.start + 1, pluginSection.end);
+      const trailingBlanks = [];
+      while (body.length > 0 && body[body.length - 1].trim() === '') {
+        trailingBlanks.unshift(body.pop());
+      }
+      body.unshift('enabled = true');
+      const sep =
+        pluginSection.end < lines.length
+          ? trailingBlanks.length > 0
+            ? trailingBlanks
+            : ['']
+          : [];
+      lines = [
+        ...lines.slice(0, pluginSection.start + 1),
+        ...body,
+        ...sep,
+        ...lines.slice(pluginSection.end),
+      ];
+      changed = true;
+    }
+  } else {
+    // Avoid duplicating if already configured via inline/dotted plugins."<id>@<id>"
+    const firstHeaderIdx = meta.findIndex((m) => m.header !== null);
+    const rootEnd = firstHeaderIdx === -1 ? lines.length : firstHeaderIdx;
+    const pluginsRootSection = findTomlSectionBounds(
+      lines,
+      meta,
+      (segs) => segs.length === 1 && segs[0] === 'plugins'
+    );
+    let hasInlinePlugin = false;
+    for (const [start, end, prefix] of [
+      [0, rootEnd, ['plugins', pluginKey]],
+      ...(pluginsRootSection
+        ? [[pluginsRootSection.start + 1, pluginsRootSection.end, [pluginKey]]]
+        : []),
+    ]) {
+      for (let i = start; i < end; i++) {
+        if (meta[i].startedInMultiline) continue;
+        const parsed = parseTomlAssignmentLine(meta[i].clean);
+        if (
+          parsed &&
+          parsed.keySegments.length >= prefix.length &&
+          prefix.every((p, idx) => parsed.keySegments[idx] === p)
+        ) {
+          hasInlinePlugin = true;
+          break;
+        }
+      }
+      if (hasInlinePlugin) break;
+    }
+
+    if (!hasInlinePlugin) {
+      while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+      if (lines.length > 0) lines.push('');
+      lines.push(`[plugins."${pluginKey}"]`, 'enabled = true');
+      changed = true;
+    }
   }
 
-  const prefix = lines.join('\n').trimEnd();
-  const block = [headerLine, ...bodyLines].join('\n');
-  return (prefix ? `${prefix}\n\n${block}` : block) + '\n';
-}
-
-function mergeCodexConfigToml(tomlContent, marketplacePath) {
-  let out = upsertTomlSection(tomlContent, `[marketplaces.${PLUGIN_ID}]`, [
-    'source = "local"',
-    `path = "${escapeTomlString(marketplacePath)}"`,
-  ]);
-  out = upsertTomlSection(out, `[plugins."${PLUGIN_ID}@${PLUGIN_ID}"]`, ['enabled = true']);
-  return out;
+  if (!changed) return rawInput;
+  return lines.join('\n').replace(/\n+$/, '') + '\n';
 }
 
 function mergeClaudeSettingsJson(rawContent) {
@@ -1034,9 +1571,10 @@ function syncAllHarnesses(opts = {}) {
       const mFiles = copyTreeFiltered(repoRoot, marketplaceDest, { dryRun });
       copyTreeFiltered(repoRoot, cacheDest, { dryRun });
       result.copiedCount = mFiles.length;
-      const existingToml = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+      const hadConfig = fs.existsSync(configPath);
+      const existingToml = hadConfig ? fs.readFileSync(configPath, 'utf8') : '';
       const mergedToml = mergeCodexConfigToml(existingToml, marketplaceDest);
-      if (!dryRun) {
+      if (!dryRun && (!hadConfig || mergedToml !== existingToml)) {
         atomicWriteFile(configPath, mergedToml, 0o600);
       }
       result.pruned = pruneCodexSupersededCache(codexRoot, version, dryRun);
