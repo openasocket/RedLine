@@ -36,6 +36,8 @@ const {
 } = require('./antigravity-mode');
 
 const PLUGIN_ID = 'redline';
+const GROK_CANONICAL_FOLDER = `${PLUGIN_ID}-local`;
+const CODEX_REPO_URL = 'https://github.com/openasocket/RedLine.git';
 const PERSONA_MANIFEST_FILE = 'crew-persona.json';
 const PRESENCE_MAX_LINE_BYTES = 4096;
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -816,7 +818,11 @@ function splitInlineTomlTableEntries(rawInline) {
   return entries;
 }
 
-function resolveCodexMarketplaceRepair(state, marketplacePath) {
+function isGitMarketplaceSource(src) {
+  return /^(?:https?:\/\/|ssh:\/\/|git:\/\/|git@)/i.test(String(src || '').trim());
+}
+
+function resolveCodexMarketplaceRepair(state, marketplacePath = CODEX_REPO_URL) {
   const { sourceType, source, legacyPath, hasPathKey } = state;
   const isValidGit =
     sourceType === 'git' && Boolean(source) && source !== 'local' && !hasPathKey;
@@ -826,8 +832,9 @@ function resolveCodexMarketplaceRepair(state, marketplacePath) {
     return { needsRepair: false };
   }
 
-  let nextSourceType = 'local';
-  let nextSource = marketplacePath;
+  const defaultSource = marketplacePath || CODEX_REPO_URL;
+  let nextSourceType = isGitMarketplaceSource(defaultSource) ? 'git' : 'local';
+  let nextSource = defaultSource;
 
   if (sourceType === 'git') {
     if (source && source !== 'local') {
@@ -841,13 +848,15 @@ function resolveCodexMarketplaceRepair(state, marketplacePath) {
     nextSourceType = 'local';
     if (source && source !== 'local') nextSource = source;
     else if (legacyPath && legacyPath !== 'local') nextSource = legacyPath;
-  } else if (source && /^(?:https?:\/\/|ssh:\/\/|git@)/i.test(source)) {
+  } else if (source && isGitMarketplaceSource(source)) {
     nextSourceType = 'git';
     nextSource = source;
-  } else {
+  } else if (legacyPath && legacyPath !== 'local') {
     nextSourceType = 'local';
-    if (legacyPath && legacyPath !== 'local') nextSource = legacyPath;
-    else if (source && source !== 'local') nextSource = source;
+    nextSource = legacyPath;
+  } else if (source && source !== 'local') {
+    nextSourceType = 'local';
+    nextSource = source;
   }
 
   return {
@@ -898,7 +907,7 @@ function repairCodexMarketplaceInlineTable(rawInline, marketplacePath) {
   return { changed: true, value: `{ ${kept.join(', ')} }` };
 }
 
-function mergeCodexConfigToml(tomlContent, marketplacePath, pluginId = PLUGIN_ID) {
+function mergeCodexConfigToml(tomlContent, marketplacePath = CODEX_REPO_URL, pluginId = PLUGIN_ID) {
   const rawInput = String(tomlContent || '');
   const normalized = rawInput.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   let lines = normalized ? normalized.split('\n') : [];
@@ -1058,10 +1067,12 @@ function mergeCodexConfigToml(tomlContent, marketplacePath, pluginId = PLUGIN_ID
     if (!handledInlineOrDotted) {
       while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
       if (lines.length > 0) lines.push('');
+      const effectiveSource = marketplacePath || CODEX_REPO_URL;
+      const effectiveType = isGitMarketplaceSource(effectiveSource) ? 'git' : 'local';
       lines.push(
         `[marketplaces.${pluginId}]`,
-        'source_type = "local"',
-        `source = "${escapeTomlString(marketplacePath)}"`
+        `source_type = "${effectiveType}"`,
+        `source = "${escapeTomlString(effectiveSource)}"`
       );
       changed = true;
     }
@@ -1282,6 +1293,57 @@ function pruneCodexSupersededCache(codexRoot, currentVersion, dryRun) {
   return pruned;
 }
 
+function mergeGrokInstalledRegistryJson(
+  rawText,
+  destPath,
+  pluginId = PLUGIN_ID,
+  folderName = GROK_CANONICAL_FOLDER
+) {
+  let rawReg = {};
+  try {
+    const parsed = JSON.parse(String(rawText || '{}'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      rawReg = parsed;
+    }
+  } catch {
+    rawReg = {};
+  }
+
+  // Strictly preserve only `{ version, repos }` — strip stray top-level persona keys.
+  const reg = {
+    version: typeof rawReg.version === 'number' ? rawReg.version : 1,
+    repos:
+      rawReg && rawReg.repos && typeof rawReg.repos === 'object' && !Array.isArray(rawReg.repos)
+        ? { ...rawReg.repos }
+        : {},
+  };
+
+  const lowerId = String(pluginId || PLUGIN_ID).toLowerCase();
+  const lowerFolder = String(folderName || GROK_CANONICAL_FOLDER).toLowerCase();
+  for (const key of Object.keys(reg.repos)) {
+    const lk = key.toLowerCase();
+    if (lk !== lowerFolder && (lk === lowerId || lk.startsWith(`${lowerId}-`))) {
+      delete reg.repos[key];
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const existing = reg.repos[folderName];
+  reg.repos[folderName] = {
+    kind: {
+      type: 'Git',
+      url: CODEX_REPO_URL.replace(/\.git$/, ''),
+      commit: (existing && existing.kind && existing.kind.commit) || 'HEAD',
+    },
+    installed_at: (existing && existing.installed_at) || nowIso,
+    updated_at: nowIso,
+    path: destPath,
+    plugins: { [pluginId]: {} },
+  };
+
+  return JSON.stringify(reg, null, 2) + '\n';
+}
+
 function pruneGrokDuplicates(grokRoot, dryRun) {
   const pruned = [];
   const installedDir = path.join(grokRoot, 'installed-plugins');
@@ -1289,7 +1351,7 @@ function pruneGrokDuplicates(grokRoot, dryRun) {
     try {
       for (const ent of fs.readdirSync(installedDir, { withFileTypes: true })) {
         const lower = ent.name.toLowerCase();
-        if (lower.startsWith(`${PLUGIN_ID}-`)) {
+        if (lower !== GROK_CANONICAL_FOLDER && (lower === PLUGIN_ID || lower.startsWith(`${PLUGIN_ID}-`))) {
           const full = path.join(installedDir, ent.name);
           if (removeDirIfExists(full, dryRun)) pruned.push(full);
         }
@@ -1309,7 +1371,8 @@ function pruneGrokDuplicates(grokRoot, dryRun) {
       const pruneMap = (obj) => {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
         for (const key of Object.keys(obj)) {
-          if (key.toLowerCase().startsWith(`${PLUGIN_ID}-`)) {
+          const lk = key.toLowerCase();
+          if (lk !== GROK_CANONICAL_FOLDER && lk.startsWith(`${PLUGIN_ID}-`)) {
             pruned.push(`${regPath}#${key}`);
             delete obj[key];
             changed = true;
@@ -1573,7 +1636,7 @@ function syncAllHarnesses(opts = {}) {
       result.copiedCount = mFiles.length;
       const hadConfig = fs.existsSync(configPath);
       const existingToml = hadConfig ? fs.readFileSync(configPath, 'utf8') : '';
-      const mergedToml = mergeCodexConfigToml(existingToml, marketplaceDest);
+      const mergedToml = mergeCodexConfigToml(existingToml, CODEX_REPO_URL);
       if (!dryRun && (!hadConfig || mergedToml !== existingToml)) {
         atomicWriteFile(configPath, mergedToml, 0o600);
       }
@@ -1608,7 +1671,8 @@ function syncAllHarnesses(opts = {}) {
   {
     const bin = findBinaryOnPath('grok', env);
     const detected = fs.existsSync(grokRoot) || Boolean(bin);
-    const dest = path.join(grokRoot, 'installed-plugins', PLUGIN_ID);
+    const dest = path.join(grokRoot, 'installed-plugins', GROK_CANONICAL_FOLDER);
+    const registryPath = path.join(grokRoot, 'installed-plugins', 'registry.json');
     const configPath = path.join(grokRoot, 'config.toml');
     const result = {
       id: 'grok',
@@ -1616,7 +1680,7 @@ function syncAllHarnesses(opts = {}) {
       detected,
       binary: bin,
       action: detected ? (dryRun ? 'would-sync' : 'synced') : 'skipped',
-      targets: [dest, configPath],
+      targets: [dest, registryPath, configPath],
       copiedCount: 0,
       pruned: [],
     };
@@ -1625,8 +1689,12 @@ function syncAllHarnesses(opts = {}) {
       result.copiedCount = files.length;
       const existingToml = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
       const mergedToml = mergeGrokEnabledPluginsToml(existingToml, PLUGIN_ID);
+      const existingReg = fs.existsSync(registryPath) ? fs.readFileSync(registryPath, 'utf8') : '{}';
+      const mergedReg = mergeGrokInstalledRegistryJson(existingReg, dest, PLUGIN_ID, GROK_CANONICAL_FOLDER);
       if (!dryRun) {
+        assertNotSymlinkIfExists(registryPath, 'Grok installed-plugins registry');
         atomicWriteFile(configPath, mergedToml, 0o600);
+        atomicWriteFile(registryPath, mergedReg, 0o600);
       }
       result.pruned = pruneGrokDuplicates(grokRoot, dryRun);
     }
@@ -1933,6 +2001,8 @@ module.exports = {
   syncCursorHarness,
   mergeCursorHooksJson,
   PLUGIN_ID,
+  GROK_CANONICAL_FOLDER,
+  CODEX_REPO_URL,
   PERSONA_MANIFEST_FILE,
   SYNC_ITEMS,
   VALID_PLUGIN_ID_RE,
@@ -1951,6 +2021,7 @@ module.exports = {
   buildSafeSpawnSpec,
   scrubChildEnv,
   mergeGrokEnabledPluginsToml,
+  mergeGrokInstalledRegistryJson,
   mergeCodexConfigToml,
   mergeClaudeSettingsJson,
   copyTreeFiltered,

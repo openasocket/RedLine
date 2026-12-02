@@ -1,6 +1,6 @@
 ---
 name: redline
-description: "Juris Jules (Julian ↔ Julia) — Legal, Privacy & Platform Policy pre-flight compliance and risk readiness (never formal legal counsel, attorney-client advice, or regulatory certification). Enforces the 3 Gates (Policy-Matches-Code · License-Clean · Regulatory-Ready), single-owner .redline.json, $CREW_CONFIG_DIR 3-Tier Memory, and Crew Spark (✦) sweeps. Levels: lite, full (default), paranoid, off."
+description: "Juris Jules: pre-flight privacy, OSS license & platform policy readiness (not legal counsel). Levels: lite, full, paranoid, off."
 argument-hint: "[lite|full|paranoid|off|persona julian|julia|policy|license|regulatory|review|memory|crew|share on|off]"
 disable-model-invocation: true
 ---
