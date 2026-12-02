@@ -90,7 +90,22 @@ function readAppServerState(codexBin, codexHome, cwd) {
   });
 }
 
-test('mergeCodexConfigToml writes valid local marketplace entry on fresh config and is idempotent', () => {
+test('mergeCodexConfigToml defaults fresh config to git marketplace URL and preserves local path when explicitly passed', () => {
+  const defaultFresh = installer.mergeCodexConfigToml('');
+  assert.equal(
+    defaultFresh,
+    [
+      '[marketplaces.redline]',
+      'source_type = "git"',
+      'source = "https://github.com/openasocket/RedLine.git"',
+      '',
+      '[plugins."redline@redline"]',
+      'enabled = true',
+      '',
+    ].join('\n')
+  );
+  assert.equal(installer.mergeCodexConfigToml(defaultFresh), defaultFresh);
+
   const mpPath = '/opt/codex-test/plugins/marketplaces/redline';
   const fresh = installer.mergeCodexConfigToml('', mpPath);
 

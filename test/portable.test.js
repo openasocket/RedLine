@@ -34,8 +34,11 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'hooks', 'hooks.json')), false, 'hooks/hooks.json must NOT exist');
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'hooks', 'claude-hooks.json')), true, 'hooks/claude-hooks.json must exist');
 
-  // Manifests that MUST NOT contain a `hooks` key
-  for (const rel of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+  // Stray skills/plugin.json MUST NOT exist (root plugin.json is canonical)
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'skills', 'plugin.json')), false, 'stray skills/plugin.json must NOT exist');
+
+  // Manifests that MUST NOT contain a `hooks` key (Codex plugin_hooks is removed)
+  for (const rel of ['plugin.json', '.codex-plugin/plugin.json', '.github/plugin/plugin.json']) {
     const manifest = readJson(rel);
     assert.equal(
       Object.prototype.hasOwnProperty.call(manifest, 'hooks'),
@@ -44,22 +47,18 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
     );
   }
 
-  // Claude Code & OpenAI Codex manifests MUST reference hooks/claude-hooks.json
+  // Claude Code manifest MUST reference hooks/claude-hooks.json
   const claudePlugin = readJson('.claude-plugin/plugin.json');
   assert.ok(
     Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')),
     '.claude-plugin/plugin.json must reference hooks/claude-hooks.json'
   );
   const codexPlugin = readJson('.codex-plugin/plugin.json');
-  assert.ok(
-    String(codexPlugin.hooks || '').includes('hooks/claude-hooks.json'),
-    '.codex-plugin/plugin.json must reference hooks/claude-hooks.json'
-  );
   assert.equal(codexPlugin.skills, './skills/');
 
-  // Grok CLI marketplace source MUST be "./skills"
+  // Grok CLI marketplace source MUST be "./"
   const grokMarket = readJson('.grok-plugin/marketplace.json');
-  assert.equal(grokMarket.plugins[0].source, './skills');
+  assert.equal(grokMarket.plugins[0].source, './');
 
   // Gemini CLI manifest contextFileName MUST be "AGENTS.md"
   const geminiExt = readJson('gemini-extension.json');
@@ -74,12 +73,14 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
   const claudeMarket = readJson('.claude-plugin/marketplace.json');
   const ghPlugin = readJson('.github/plugin/plugin.json');
   const rootPlugin = readJson('plugin.json');
-  const skillsPlugin = readJson('skills/plugin.json');
 
   assert.equal(claudePlugin.version, pkg.version);
   assert.equal(codexPlugin.version, pkg.version);
   assert.equal(ghPlugin.version, pkg.version);
   assert.equal(geminiExt.version, pkg.version);
+  assert.equal(rootPlugin.version, pkg.version);
+  assert.equal(rootPlugin.skills, './skills');
+  assert.equal(rootPlugin.agents, './agents');
 
   assert.equal(pkg.description, SHARED_PITCH);
   assert.equal(claudePlugin.description, SHARED_PITCH);
@@ -89,7 +90,6 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
   assert.equal(ghPlugin.description, SHARED_PITCH);
   assert.equal(grokMarket.plugins[0].description, SHARED_PITCH);
   assert.equal(rootPlugin.description, SHARED_PITCH);
-  assert.equal(skillsPlugin.description, SHARED_PITCH);
   assert.equal(geminiExt.description, SHARED_PITCH);
 
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
@@ -139,13 +139,18 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
     'pi-extension/index.js',
     'agents/redline.md',
     'agents/redline-auditor.md',
-    'skills/plugin.json',
     'skills/redline/SKILL.md',
+    'skills/redline/agents/openai.yaml',
     'skills/redline-policy/SKILL.md',
+    'skills/redline-policy/agents/openai.yaml',
     'skills/redline-license/SKILL.md',
+    'skills/redline-license/agents/openai.yaml',
     'skills/redline-regulatory/SKILL.md',
+    'skills/redline-regulatory/agents/openai.yaml',
     'skills/redline-review/SKILL.md',
+    'skills/redline-review/agents/openai.yaml',
     'skills/redline-memory/SKILL.md',
+    'skills/redline-memory/agents/openai.yaml',
     'hooks/claude-hooks.json',
     'hooks/lib.js',
     'hooks/ensemble.js',
@@ -439,8 +444,21 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
       '[plugins."neckbeard@neckbeard"]\nenabled = true\n'
     );
 
+    fs.mkdirSync(path.join(fakeHome, '.grok', 'installed-plugins', 'redline'), { recursive: true });
     fs.mkdirSync(path.join(fakeHome, '.grok', 'installed-plugins', 'redline-0.0.9'), { recursive: true });
     fs.mkdirSync(path.join(fakeHome, '.grok', 'installed-plugins', 'neckbeard'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, '.grok', 'installed-plugins', 'registry.json'),
+      JSON.stringify({
+        version: 1,
+        redline: { strayTopLevel: true },
+        repos: {
+          redline: { path: '/stale/redline', plugins: { redline: {} } },
+          'redline-0.0.9': { path: '/stale/redline-0.0.9', plugins: { redline: {} } },
+          neckbeard: { path: '/keep/neckbeard', plugins: { neckbeard: {} } },
+        },
+      })
+    );
     fs.writeFileSync(
       path.join(fakeHome, '.grok', 'config.toml'),
       '[plugins]\nenabled = ["neckbeard"]\n'
@@ -496,22 +514,30 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
     assert.equal(fs.existsSync(path.join(fakeHome, '.codex', 'plugins', 'cache', 'plugin-install-stale-123')), false);
     assert.equal(fs.existsSync(path.join(fakeHome, '.codex', 'plugins', 'cache', 'redline', 'plugin-install-old-456')), false);
     const codexToml = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
-    const expectedCodexMp = path
-      .join(fakeHome, '.codex', 'plugins', 'marketplaces', 'redline')
-      .replace(/\\/g, '\\\\');
     assert.ok(codexToml.includes('[plugins."neckbeard@neckbeard"]'));
     assert.ok(codexToml.includes('[marketplaces.redline]'));
-    assert.ok(codexToml.includes('source_type = "local"'));
-    assert.ok(codexToml.includes(`source = "${expectedCodexMp}"`));
+    assert.ok(codexToml.includes('source_type = "git"'));
+    assert.ok(codexToml.includes('source = "https://github.com/openasocket/RedLine.git"'));
     assert.equal(/^\s*path\s*=/m.test(codexToml), false, 'Codex config must not emit obsolete path key');
     assert.ok(codexToml.includes('[plugins."redline@redline"]'));
 
-    // Grok verified & duplicate folder + duplicate registry key pruned while sibling preserved
-    assert.equal(fs.existsSync(path.join(fakeHome, '.grok', 'installed-plugins', 'redline')), true);
+    // Grok verified: canonical installed-plugins/redline-local + registry.json repos["redline-local"] only (no stray top-level keys)
+    const expectedGrokDest = path.join(fakeHome, '.grok', 'installed-plugins', 'redline-local');
+    assert.equal(fs.existsSync(expectedGrokDest), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.grok', 'installed-plugins', 'redline')), false);
     assert.equal(fs.existsSync(path.join(fakeHome, '.grok', 'installed-plugins', 'redline-0.0.9')), false);
     assert.equal(fs.existsSync(path.join(fakeHome, '.grok', 'installed-plugins', 'neckbeard')), true);
     const grokCfg = fs.readFileSync(path.join(fakeHome, '.grok', 'config.toml'), 'utf8');
     assert.match(grokCfg, /enabled = \["neckbeard", "redline"\]/);
+    const grokInstalledReg = JSON.parse(
+      fs.readFileSync(path.join(fakeHome, '.grok', 'installed-plugins', 'registry.json'), 'utf8')
+    );
+    assert.deepEqual(Object.keys(grokInstalledReg).sort(), ['repos', 'version'], 'registry.json must not retain stray top-level keys');
+    assert.equal(grokInstalledReg.repos['redline-local'].path, expectedGrokDest);
+    assert.deepEqual(grokInstalledReg.repos['redline-local'].plugins, { redline: {} });
+    assert.equal(Object.prototype.hasOwnProperty.call(grokInstalledReg.repos, 'redline'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(grokInstalledReg.repos, 'redline-0.0.9'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(grokInstalledReg.repos, 'neckbeard'), true);
     const grokReg = JSON.parse(fs.readFileSync(path.join(fakeHome, '.grok', 'plugins.json'), 'utf8'));
     assert.equal(Object.prototype.hasOwnProperty.call(grokReg.plugins, 'redline-0.0.9'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(grokReg.plugins, 'neckbeard'), true);

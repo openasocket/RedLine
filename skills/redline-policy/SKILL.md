@@ -1,6 +1,6 @@
 ---
 name: redline-policy
-description: "Branch 1 of RedLine (Juris Jules — Julian ↔ Julia): Policy-Matches-Code Auditor comparing PRIVACY.md, TERMS.md, cookie banners, iOS PrivacyInfo.xcprivacy, and App Store/Play Data Safety declarations against actual telemetry, analytics/crash SDKs, third-party APIs, AI model subprocessors, cookies, retention TTLs, and account-deletion code paths. Pre-flight compliance and risk readiness only (never formal legal counsel or regulatory certification)."
+description: "Audit Privacy/ToS, cookies & Data Safety against telemetry, SDKs, AI subprocessors, TTLs & deletion paths (pre-flight readiness)."
 argument-hint: "[scope-or-path|diff|subprocessors]"
 disable-model-invocation: true
 ---

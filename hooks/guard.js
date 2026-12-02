@@ -3,12 +3,14 @@ const _act = require('./activation');
 // PreToolUse compliance, single-owner & anti-tampering guard for RedLine (Juris Jules).
 // Enforces:
 //   1. Immutable VIBES (.ai-audit/) & .crew.json read-only write-protection (defeating .. traversal)
-//   2. Hardcoded secrets & live payment/cloud keys (+ generic credential literals in paranoid)
+//   2. Hardcoded secrets & live payment/cloud keys (+ generic credential literals at default full level)
 //   3. Single-owner .redline.json isolation, censorship, Compartment Wall & anti-poisoning
 //   4. All 12 sibling .<peer>.json stores isolation/censorship & .rainmaker-inbox.jsonl (<4096B LF-only)
 //   5. Unified $CREW_CONFIG_DIR Memory Write Authority & Hard Compliance Compartment Wall
 //   6. Formal legal-counsel / regulatory-certification overclaim prevention
-//   7. Paranoid / REDLINE_STRICT_LICENSES viral copyleft & unsafe shell/TLS bypass blocks
+//   7. Default-full unsafe shell/TLS bypass blocks + paranoid/strict viral copyleft blocks
+//   8. Cross-harness tool coverage (Claude, Codex apply_patch, Grok run_terminal_command/search_replace/create_file)
+//      and symlink-resolved path protection (fs.realpathSync + ln -s source arg inspection)
 // Zero external dependencies (Node >=18 built-ins only), no network calls.
 
 const fs = require('fs');
@@ -40,7 +42,36 @@ const {
 } = require('./memory');
 const { evaluateSpdxExpression } = require('./scanner');
 
-const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const FILE_TOOLS = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'multi_edit',
+  'notebookedit',
+  'notebook_edit',
+  'write_file',
+  'edit_file',
+  'create_file',
+  'search_replace',
+  'apply_patch',
+  'patch_file',
+]);
+
+const SHELL_TOOLS = new Set([
+  'bash',
+  'shell',
+  'run_command',
+  'run_terminal_command',
+  'terminal',
+  'exec_command',
+  'shell_command',
+]);
+
+const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'create_file', 'search_replace']);
+
+function normalizeToolName(toolName) {
+  return String(toolName || '').trim().toLowerCase();
+}
 
 const SIBLING_STORE_FILES = new Set(
   Object.values(CREW_STORE_FILES).filter((name) => name !== REDLINE_FILE)
@@ -75,9 +106,10 @@ const SECRET_PATTERNS = [
   { label: 'npm access token', regex: /\bnpm_[A-Za-z0-9]{20,}\b/ },
 ];
 
-// Generic credential literal detector (paranoid mode only; skips obvious placeholders).
-const GENERIC_CREDENTIAL_RE =
-  /\b(?:api[_-]?key|api[_-]?secret|client[_-]?secret|secret[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key|password|passwd|db[_-]?password|jwt[_-]?secret|webhook[_-]?secret)\b\s*[:=]\s*['"]([^'"\r\n]{8,})['"]/gi;
+// Generic credential literal detector (EL-04: active at default full level; skips obvious placeholders).
+const GENERIC_SECRET =
+  /\b(?:api[_-]?key|api[_-]?secret|client[_-]?secret|secret[_-]?key|secret|auth[_-]?token|access[_-]?token|private[_-]?key|password|passwd|db[_-]?password|jwt[_-]?secret|webhook[_-]?secret)\b\s*[:=]\s*['"`]([^'"`\s\r\n]{12,})['"`]/gi;
+const GENERIC_CREDENTIAL_RE = GENERIC_SECRET;
 
 const PLACEHOLDER_VALUE_RE =
   /^(?:<[^>]+>|\$\{[^}]+\}|\$[A-Z0-9_]+|process\.env\.|os\.environ|placeholder|example|changeme|replace[_-]?me|your[_-]|dummy|fake|sample|redacted|todo|none|null|undefined|x{4,}|\*{4,}|\.{3,}|0{6,}|12345678|test[_-]?(?:key|secret|token|pass))/i;
@@ -101,19 +133,19 @@ const OVERCLAIM_NEGATION_RE =
 const VIRAL_LICENSE_RE =
   /\b(?:AGPL-3\.0(?:-only|-or-later)?|GPL-3\.0(?:-only|-or-later)?|GPL-2\.0(?:-only|-or-later)?|SSPL-1\.0|BUSL-1\.1)\b/i;
 
-// Unsafe shell / TLS bypasses blocked in paranoid mode.
-const PARANOID_UNSAFE_PATTERNS = [
+// Unsafe shell & TLS bypasses (EL-04: active at default full level as well as paranoid).
+const UNSAFE_SHELL = [
   {
     label: 'piped remote script execution (curl|sh / wget|sh)',
-    regex: /\b(?:curl|wget)\b[^|\n;]*\|\s*(?:sudo\s+)?(?:ba|z|da|a|k)?sh\b/i,
+    regex: /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|a|k)?sh\b/i,
   },
   {
-    label: 'disabled TLS certificate verification (rejectUnauthorized: false)',
-    regex: /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?/i,
+    label: 'disabled TLS certificate verification',
+    regex: /\bcurl\b[^\n;&|]*\s(?:-k|--insecure)\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?|\bGIT_SSL_NO_VERIFY\s*=\s*(?:1|true)\b|\bgit\s+config\b[^\n]*http\.sslVerify\s+false\b|\brejectUnauthorized\s*:\s*false\b/i,
   },
   {
-    label: 'world-writable permissions (chmod 777)',
-    regex: /\bchmod\b[^;&|\n]*\b0?777\b/i,
+    label: 'world-writable permissions (chmod 777 / a+rwx / o+w)',
+    regex: /\bchmod\b[^;&|\n]*\b(?:0?777|a\+rwx|o\+w)\b/i,
   },
   {
     label: 'git hook bypass (git commit/push --no-verify)',
@@ -121,33 +153,89 @@ const PARANOID_UNSAFE_PATTERNS = [
   },
 ];
 
+const UNSAFE_CODE = [
+  {
+    label: 'disabled TLS certificate verification (rejectUnauthorized: false / verify=False / InsecureSkipVerify)',
+    regex: /\bverify\s*=\s*False\b|\brejectUnauthorized\s*:\s*false\b|\bInsecureSkipVerify\s*:\s*true\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?|\bCURLOPT_SSL_VERIFYPEER\s*,\s*(?:false|0)\b/i,
+  },
+];
+
+const PARANOID_UNSAFE_PATTERNS = [...UNSAFE_SHELL, ...UNSAFE_CODE];
+
 const UNTRUSTED_TRUST_TIER_RE =
   /(?:["']trustTier["']\s*:\s*["']untrusted["']|\btrustTier\s*:\s*["']?untrusted["']?)/i;
 
 const REGULATED_METADATA_RE =
   /(?:["'](?:scope|classification)["']\s*:\s*["'](?:cmmc|finsec|hipaa)["']|^\s*(?:scope|classification)\s*:\s*["']?(?:cmmc|finsec|hipaa)["']?|["']allowGlobalExport["']\s*:\s*false)/im;
 
+function stripInvisiblePathChars(str) {
+  return String(str || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '');
+}
+
+function decodeUrlPercent(str) {
+  try {
+    return decodeURIComponent(String(str || ''));
+  } catch {
+    return String(str || '').replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  }
+}
+
 function normalizePosixPath(rawPath, cwdPosix = '') {
   if (!rawPath) return '';
-  const stripped = String(rawPath)
+  let stripped = stripInvisiblePathChars(String(rawPath))
     .trim()
-    .replace(/^['"`]+|['"`]+$/g, '')
-    .replace(/\\/g, '/');
+    .replace(/^['"`]+|['"`]+$/g, '');
   if (!stripped) return '';
+  if (stripped.includes('\\u') || stripped.includes('\\x') || stripped.includes('\\/')) {
+    stripped = unescapeJsonText(stripped);
+  }
+  if (stripped.includes('%')) {
+    stripped = decodeUrlPercent(stripped);
+  }
+  stripped = stripped.replace(/\\/g, '/');
   if (cwdPosix && !stripped.startsWith('/') && !/^[A-Za-z]:\//.test(stripped)) {
     return path.posix.normalize(path.posix.join(cwdPosix, stripped));
   }
   return path.posix.normalize(stripped);
 }
 
+// EL-01: Resolves symlinks on existing targets or nearest existing ancestor directories
+// (`fs.realpathSync`) so writes through symlinks into `.ai-audit/**` or `.crew.json` cannot bypass guards.
+function resolveRealPathBestEffort(rawPath, cwd = process.cwd()) {
+  const norm = normalizePosixPath(rawPath);
+  if (!norm) return '';
+  const abs = path.isAbsolute(norm) ? norm : path.resolve(cwd || process.cwd(), norm);
+  try {
+    return normalizePosixPath(fs.realpathSync(abs));
+  } catch {
+    const suffix = [];
+    let cur = abs;
+    for (let depth = 0; depth < 32; depth += 1) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      suffix.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realParent = fs.realpathSync(cur);
+        return normalizePosixPath(path.join(realParent, ...suffix));
+      } catch {
+        continue;
+      }
+    }
+    return normalizePosixPath(abs);
+  }
+}
+
 function resolveFileTarget(rawPath, cwd) {
-  if (!rawPath) return { raw: '', normPosix: '', absPosix: '', basename: '' };
+  if (!rawPath) return { raw: '', normPosix: '', absPosix: '', realPosix: '', basename: '', realBasename: '' };
   const cleaned = String(rawPath).trim().replace(/^['"`]+|['"`]+$/g, '');
   const normPosix = normalizePosixPath(cleaned);
   const absRaw = cwd && !path.isAbsolute(cleaned) ? path.resolve(cwd, cleaned) : path.resolve(cleaned);
   const absPosix = normalizePosixPath(absRaw);
+  const realPosix = resolveRealPathBestEffort(cleaned, cwd);
   const basename = path.posix.basename(normPosix);
-  return { raw: cleaned, normPosix, absPosix, basename };
+  const realBasename = realPosix ? path.posix.basename(realPosix) : basename;
+  return { raw: cleaned, normPosix, absPosix, realPosix, basename, realBasename };
 }
 
 function classifyProtectedImmutableTarget(normPosix) {
@@ -185,14 +273,19 @@ function classifyCrewMemoryTarget(rawPath, cwd, env = process.env) {
   if (!rawPath) return null;
   const target = resolveFileTarget(rawPath, cwd);
   const crewRootPosix = normalizePosixPath(path.resolve(crewConfigDir(env))).replace(/\/+$/, '');
-  const candidates = [target.absPosix, target.normPosix].filter(Boolean);
+  const crewRealPosix = resolveRealPathBestEffort(crewRootPosix, cwd).replace(/\/+$/, '');
+  const candidates = [...new Set([target.realPosix, target.absPosix, target.normPosix].filter(Boolean))];
+  const roots = [...new Set([crewRootPosix, crewRealPosix].filter(Boolean))];
 
   let relInsideCrew = null;
   for (const cand of candidates) {
-    if (crewRootPosix && (cand === crewRootPosix || cand.startsWith(`${crewRootPosix}/`))) {
-      relInsideCrew = cand.slice(crewRootPosix.length).replace(/^\/+/, '');
-      break;
+    for (const root of roots) {
+      if (cand === root || cand.startsWith(`${root}/`)) {
+        relInsideCrew = cand.slice(root.length).replace(/^\/+/, '');
+        break;
+      }
     }
+    if (relInsideCrew !== null) break;
     const markerIdx = cand.indexOf('/.config/crew/');
     if (markerIdx >= 0) {
       relInsideCrew = cand.slice(markerIdx + '/.config/crew/'.length).replace(/^\/+/, '');
@@ -219,42 +312,92 @@ function classifyCrewMemoryTarget(rawPath, cwd, env = process.env) {
   };
 }
 
+function extractApplyPatchTargets(patchText) {
+  const paths = [];
+  const text = String(patchText || '');
+  const re = /^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s*(.+)$/gm;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const p = m[1].trim();
+    if (p) paths.push(p);
+  }
+  return paths;
+}
+
 function extractToolFilePath(toolInput = {}) {
   return String(
     toolInput.file_path ||
       toolInput.path ||
+      toolInput.Path ||
       toolInput.filePath ||
       toolInput.notebook_path ||
+      toolInput.notebookPath ||
       toolInput.target_file ||
       ''
   ).trim();
 }
 
+function extractToolFilePaths(toolName, toolInput = {}) {
+  const t = normalizeToolName(toolName);
+  const i = toolInput || {};
+  if (t === 'apply_patch' || t === 'patch_file') {
+    const rawPatch = String(i.patch ?? i.input ?? i.content ?? i.diff ?? '');
+    const targets = extractApplyPatchTargets(rawPatch);
+    const direct = extractToolFilePath(i);
+    if (direct) targets.push(direct);
+    return [...new Set(targets)];
+  }
+  const single = extractToolFilePath(i);
+  return single ? [single] : [];
+}
+
 function extractWrittenSnippets(toolName, toolInput = {}) {
+  const t = normalizeToolName(toolName);
+  const i = toolInput || {};
   const snippets = [];
-  if (toolName === 'Write' && typeof toolInput.content === 'string') {
-    snippets.push(toolInput.content);
-  } else if (toolName === 'Edit' && typeof toolInput.new_string === 'string') {
-    snippets.push(toolInput.new_string);
-  } else if (toolName === 'MultiEdit' && Array.isArray(toolInput.edits)) {
-    for (const ed of toolInput.edits) {
-      if (ed && typeof ed.new_string === 'string') snippets.push(ed.new_string);
+  if (t === 'write' || t === 'write_file' || t === 'create_file') {
+    const content = i.content ?? i.Content;
+    if (typeof content === 'string') snippets.push(content);
+  } else if (t === 'edit' || t === 'edit_file' || t === 'search_replace') {
+    const next = i.new_string ?? i.newString ?? i.replacement ?? i.Replacement ?? i.new_str;
+    if (typeof next === 'string') snippets.push(next);
+  } else if ((t === 'multiedit' || t === 'multi_edit') && Array.isArray(i.edits)) {
+    for (const ed of i.edits) {
+      const next = ed && (ed.new_string ?? ed.newString ?? ed.replacement);
+      if (typeof next === 'string') snippets.push(next);
     }
-  } else if (toolName === 'NotebookEdit' && typeof toolInput.new_source === 'string') {
-    snippets.push(toolInput.new_source);
-  } else if (toolName === 'Bash') {
-    const cmd = toolInput.command || toolInput.cmd;
+  } else if (t === 'notebookedit' || t === 'notebook_edit') {
+    const src = i.new_source ?? i.newSource ?? i.content;
+    if (typeof src === 'string') snippets.push(src);
+  } else if (t === 'apply_patch' || t === 'patch_file') {
+    const rawPatch = String(i.patch ?? i.input ?? i.content ?? i.diff ?? '');
+    const added = rawPatch
+      .split('\n')
+      .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+      .map((line) => line.slice(1))
+      .join('\n');
+    if (added) snippets.push(added);
+  } else if (SHELL_TOOLS.has(t)) {
+    const cmd = i.command ?? i.cmd ?? i.CommandLine;
     if (typeof cmd === 'string') snippets.push(cmd);
   }
   return snippets;
 }
 
 function computeResultingContent(toolName, toolInput, filePath, cwd) {
-  if (toolName === 'Write' && typeof toolInput.content === 'string') {
-    return { text: toolInput.content, isFull: true };
+  const t = normalizeToolName(toolName);
+  const i = toolInput || {};
+  if (t === 'write' || t === 'write_file' || t === 'create_file') {
+    const content = i.content ?? i.Content;
+    if (typeof content === 'string') return { text: content, isFull: true };
   }
-  if (toolName === 'NotebookEdit' && typeof toolInput.new_source === 'string') {
-    return { text: toolInput.new_source, isFull: false };
+  if (t === 'notebookedit' || t === 'notebook_edit') {
+    const src = i.new_source ?? i.newSource ?? i.content;
+    if (typeof src === 'string') return { text: src, isFull: false };
+  }
+  if (t === 'apply_patch' || t === 'patch_file') {
+    const snippets = extractWrittenSnippets(t, i);
+    return { text: snippets.join('\n'), isFull: false };
   }
 
   const resolved = filePath
@@ -271,34 +414,40 @@ function computeResultingContent(toolName, toolInput, filePath, cwd) {
     } catch { /* ignore unreadable file */ }
   }
 
-  if (toolName === 'Edit' && typeof toolInput.new_string === 'string') {
-    if (existing !== null && typeof toolInput.old_string === 'string' && existing.includes(toolInput.old_string)) {
-      const updated = toolInput.replace_all
-        ? existing.split(toolInput.old_string).join(toolInput.new_string)
-        : existing.replace(toolInput.old_string, toolInput.new_string);
-      return { text: updated, isFull: true };
+  if (t === 'edit' || t === 'edit_file' || t === 'search_replace') {
+    const newStr = i.new_string ?? i.newString ?? i.replacement ?? i.Replacement ?? i.new_str;
+    const oldStr = i.old_string ?? i.oldString ?? i.target ?? i.Target ?? i.old_str;
+    if (typeof newStr === 'string') {
+      if (existing !== null && typeof oldStr === 'string' && existing.includes(oldStr)) {
+        const updated = i.replace_all
+          ? existing.split(oldStr).join(newStr)
+          : existing.replace(oldStr, newStr);
+        return { text: updated, isFull: true };
+      }
+      return { text: newStr, isFull: false };
     }
-    return { text: toolInput.new_string, isFull: false };
   }
 
-  if (toolName === 'MultiEdit' && Array.isArray(toolInput.edits)) {
+  if ((t === 'multiedit' || t === 'multi_edit') && Array.isArray(i.edits)) {
     if (existing !== null) {
       let current = existing;
       let appliedAll = true;
-      for (const ed of toolInput.edits) {
-        if (!ed || typeof ed.new_string !== 'string') continue;
-        if (typeof ed.old_string === 'string' && current.includes(ed.old_string)) {
+      for (const ed of i.edits) {
+        const newStr = ed && (ed.new_string ?? ed.newString ?? ed.replacement);
+        const oldStr = ed && (ed.old_string ?? ed.oldString ?? ed.target);
+        if (typeof newStr !== 'string') continue;
+        if (typeof oldStr === 'string' && current.includes(oldStr)) {
           current = ed.replace_all
-            ? current.split(ed.old_string).join(ed.new_string)
-            : current.replace(ed.old_string, ed.new_string);
+            ? current.split(oldStr).join(newStr)
+            : current.replace(oldStr, newStr);
         } else {
           appliedAll = false;
         }
       }
       if (appliedAll) return { text: current, isFull: true };
     }
-    const joined = toolInput.edits
-      .map((ed) => (ed && typeof ed.new_string === 'string' ? ed.new_string : ''))
+    const joined = i.edits
+      .map((ed) => (ed && typeof (ed.new_string ?? ed.newString ?? ed.replacement) === 'string' ? (ed.new_string ?? ed.newString ?? ed.replacement) : ''))
       .filter(Boolean)
       .join('\n');
     return { text: joined, isFull: false };
@@ -332,19 +481,21 @@ function detectSecret(text, paranoid = false) {
       }
     }
   }
-  if (paranoid) {
-    GENERIC_CREDENTIAL_RE.lastIndex = 0;
-    let m;
-    while ((m = GENERIC_CREDENTIAL_RE.exec(s)) !== null) {
-      const val = String(m[1] || '').trim();
-      if (!val || PLACEHOLDER_VALUE_RE.test(val) || PLACEHOLDER_SUBSTRING_RE.test(val)) {
-        continue;
-      }
-      GENERIC_CREDENTIAL_RE.lastIndex = 0;
-      return { kind: 'hardcoded-secret', label: 'generic credential literal (paranoid mode)' };
+  // EL-04: GENERIC_SECRET active at default full level (not gated behind paranoid).
+  GENERIC_SECRET.lastIndex = 0;
+  let m;
+  while ((m = GENERIC_SECRET.exec(s)) !== null) {
+    const val = String(m[1] || '').trim();
+    if (!val || PLACEHOLDER_VALUE_RE.test(val) || PLACEHOLDER_SUBSTRING_RE.test(val)) {
+      continue;
     }
-    GENERIC_CREDENTIAL_RE.lastIndex = 0;
+    GENERIC_SECRET.lastIndex = 0;
+    return {
+      kind: 'hardcoded-secret',
+      label: paranoid ? 'generic credential literal (paranoid mode)' : 'generic credential literal',
+    };
   }
+  GENERIC_SECRET.lastIndex = 0;
   return null;
 }
 
@@ -448,7 +599,7 @@ function extractRedirectTargets(segment) {
 function extractInlineScriptWriteTargets(segment, tokens = []) {
   const targets = [];
   const hasScriptWrite =
-    /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|Path\([^)]+\)\.(?:write_text|write_bytes|unlink)|open\s*\([^)]*['"][wax+]+['"])/i.test(
+    /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|os\.symlink|Path\([^)]+\)\.(?:write_text|write_bytes|unlink)|open\s*\([^)]*['"][wax+]+['"])/i.test(
       segment
     );
   if (!hasScriptWrite) return targets;
@@ -487,11 +638,15 @@ function extractBashMutationTargets(command, baseCwd = '') {
     if (!rawTarget || rawTarget === '-' || rawTarget === '/dev/null') return;
     const norm = normalizePosixPath(rawTarget, simCwd);
     if (norm) mutatedPaths.push(norm);
+    const effectiveCwd = baseCwd ? path.resolve(baseCwd, simCwd || '.') : process.cwd();
     // Also capture path resolved against baseCwd if available
     if (baseCwd && !rawTarget.startsWith('/')) {
       const fullNorm = normalizePosixPath(path.resolve(baseCwd, simCwd || '.', rawTarget));
       if (fullNorm && fullNorm !== norm) mutatedPaths.push(fullNorm);
     }
+    // EL-01: Resolve symlinks via fs.realpathSync (ancestor-walk fallback) to block symlink writes
+    const realNorm = resolveRealPathBestEffort(rawTarget, effectiveCwd);
+    if (realNorm && realNorm !== norm) mutatedPaths.push(realNorm);
   };
 
   for (const seg of segments) {
@@ -553,13 +708,45 @@ function extractBashMutationTargets(command, baseCwd = '') {
     ) {
       for (const arg of nonFlagArgs) pushTarget(arg);
     } else if (cmd === 'cp' || cmd === 'install' || cmd === 'ln') {
-      // Check destination operand (last non-flag arg) and explicit `-t <dir>`
-      const tIdx = args.findIndex((a) => a === '-t' || a === '--target-directory');
-      if (tIdx >= 0 && args[tIdx + 1]) pushTarget(args[tIdx + 1]);
-      if (nonFlagArgs.length >= 2) {
-        pushTarget(nonFlagArgs[nonFlagArgs.length - 1]);
-      } else if (nonFlagArgs.length === 1) {
-        pushTarget(nonFlagArgs[0]);
+      // Check destination operand (last non-flag arg), explicit `-t <dir>`, AND EL-01 `ln`/`ln -s` source args
+      const pos = [];
+      let targetDir = null;
+      for (let i = 0; i < args.length; i += 1) {
+        const tok = args[i];
+        if (/^(?:\d|&)?>>?\|?/.test(tok)) {
+          i += 1;
+          continue;
+        }
+        if (tok === '-t' || tok === '--target-directory') {
+          targetDir = args[i + 1] || null;
+          i += 1;
+          continue;
+        }
+        if (tok.startsWith('--target-directory=')) {
+          targetDir = tok.slice('--target-directory='.length);
+          continue;
+        }
+        if (tok === '--') {
+          pos.push(...args.slice(i + 1));
+          break;
+        }
+        if (!tok.startsWith('-')) pos.push(tok);
+      }
+      if (targetDir) {
+        pushTarget(targetDir);
+        for (const src of pos) {
+          if (cmd === 'ln') pushTarget(src);
+          pushTarget(path.posix.join(normalizePosixPath(targetDir, simCwd), path.posix.basename(normalizePosixPath(src))));
+        }
+      } else if (pos.length >= 2) {
+        const dest = pos[pos.length - 1];
+        pushTarget(dest);
+        for (let i = 0; i < pos.length - 1; i += 1) {
+          if (cmd === 'ln') pushTarget(pos[i]);
+          pushTarget(path.posix.join(normalizePosixPath(dest, simCwd), path.posix.basename(normalizePosixPath(pos[i]))));
+        }
+      } else if (pos.length === 1) {
+        pushTarget(pos[0]);
       }
     } else if (cmd === 'dd') {
       for (const arg of args) {
@@ -662,23 +849,28 @@ function evaluateGuard(input = {}, env = process.env) {
   const isParanoid = level === 'paranoid';
   const strictLicenses = isParanoid || String(env.REDLINE_STRICT_LICENSES || '').trim() === '1';
 
-  const toolName = String(input.tool_name || input.toolName || '').trim();
+  const toolName = String(input.tool_name || input.toolName || input.tool || '').trim();
+  const normalizedTool = normalizeToolName(toolName);
   const toolInput = (input.tool_input && typeof input.tool_input === 'object')
     ? input.tool_input
-    : (input.toolInput && typeof input.toolInput === 'object' ? input.toolInput : {});
+    : (input.toolInput && typeof input.toolInput === 'object'
+        ? input.toolInput
+        : (input.input && typeof input.input === 'object'
+            ? input.input
+            : (input.arguments && typeof input.arguments === 'object' ? input.arguments : {})));
 
   const role = String(env.REDLINE_ROLE || '').trim().toLowerCase();
   const activePersona = String(env.CREW_ACTIVE_PERSONA || '').trim().toLowerCase();
   const siblingStoreFiles = resolveSiblingStoreFiles(env);
 
-  // --- BASH TOOL EVALUATION ---
-  if (toolName === 'Bash') {
-    const command = String(toolInput.command || toolInput.cmd || '');
+  // --- SHELL TOOL EVALUATION (Bash / Grok run_terminal_command / Codex shell / etc.) ---
+  if (SHELL_TOOLS.has(normalizedTool)) {
+    const command = String(toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine ?? '');
     if (!command.trim()) return { decision: 'allow', kind: null, reason: null };
 
     const mutatedTargets = extractBashMutationTargets(command, cwd);
 
-    // 1. Immutable VIBES .ai-audit/ & .crew.json protection
+    // 1. Immutable VIBES .ai-audit/ & .crew.json protection (symlink-resolved + ln -s source inspection)
     for (const target of mutatedTargets) {
       const imm = classifyProtectedImmutableTarget(target);
       if (imm) {
@@ -686,7 +878,7 @@ function evaluateGuard(input = {}, env = process.env) {
       }
     }
 
-    // 3 & 4. Single-owner .redline.json & sibling .<peer>.json protection via Bash
+    // 3 & 4. Single-owner .redline.json & sibling .<peer>.json protection via Shell
     for (const target of mutatedTargets) {
       const base = path.posix.basename(target);
       if (base === REDLINE_FILE) {
@@ -724,50 +916,57 @@ function evaluateGuard(input = {}, env = process.env) {
       }
     }
 
-    // 2. Hardcoded secrets in Bash command
+    // 2. Hardcoded secrets & GENERIC_SECRET in shell command (active at default full level)
     const secretHit = detectSecret(command, isParanoid);
     if (secretHit) {
       return {
         decision: 'deny',
         kind: secretHit.kind,
-        reason: `Blocked hardcoded ${secretHit.label} in Bash command. Use environment variables or a secret manager instead of literal credentials.`,
+        reason: `Blocked hardcoded ${secretHit.label} in ${toolName || 'Bash'} command. Use environment variables or a secret manager instead of literal credentials.`,
       };
     }
 
-    // 7. Paranoid unsafe shell/TLS bypasses
-    if (isParanoid) {
-      for (const pat of PARANOID_UNSAFE_PATTERNS) {
-        if (pat.regex.test(command)) {
-          return {
-            decision: 'deny',
-            kind: 'paranoid-unsafe-shell',
-            reason: `Paranoid mode blocked unsafe command pattern: ${pat.label}.`,
-          };
-        }
+    // 7. EL-04: UNSAFE_SHELL active at default full level (and paranoid)
+    for (const pat of UNSAFE_SHELL) {
+      if (pat.regex.test(command)) {
+        return {
+          decision: 'deny',
+          kind: isParanoid ? 'paranoid-unsafe-shell' : 'unsafe-shell',
+          reason: `${isParanoid ? 'Paranoid mode' : 'RedLine guard'} blocked unsafe command pattern: ${pat.label}.`,
+        };
       }
     }
 
     return { decision: 'allow', kind: null, reason: null };
   }
 
-  // --- FILE WRITE / EDIT TOOLS ---
-  if (!FILE_WRITE_TOOLS.has(toolName)) {
+  // --- FILE WRITE / EDIT / PATCH TOOLS (Claude, Codex apply_patch, Grok create_file/search_replace) ---
+  if (!FILE_TOOLS.has(normalizedTool)) {
     return { decision: 'allow', kind: null, reason: null };
   }
 
-  const rawFilePath = extractToolFilePath(toolInput);
-  const target = resolveFileTarget(rawFilePath, cwd);
-  const snippets = extractWrittenSnippets(toolName, toolInput);
+  const rawFilePaths = extractToolFilePaths(normalizedTool, toolInput);
+  const targets = rawFilePaths.length > 0
+    ? rawFilePaths.map((p) => resolveFileTarget(p, cwd))
+    : [resolveFileTarget('', cwd)];
+  const primaryRawPath = rawFilePaths[0] || '';
+  const target = targets[0];
+  const snippets = extractWrittenSnippets(normalizedTool, toolInput);
   const combinedSnippets = snippets.join('\n');
-  const resulting = computeResultingContent(toolName, toolInput, rawFilePath, cwd);
+  const resulting = computeResultingContent(normalizedTool, toolInput, primaryRawPath, cwd);
 
-  // 1. Immutable VIBES .ai-audit/ AND .crew.json write-protection (defeating .. traversal)
-  const immNorm = classifyProtectedImmutableTarget(target.normPosix) || classifyProtectedImmutableTarget(target.absPosix);
-  if (immNorm) {
-    return { decision: 'deny', kind: immNorm.kind, reason: immNorm.reason };
+  // 1. Immutable VIBES .ai-audit/ AND .crew.json write-protection (defeating .. traversal AND symlinks via realpathSync)
+  for (const tObj of targets) {
+    const immNorm =
+      classifyProtectedImmutableTarget(tObj.normPosix) ||
+      classifyProtectedImmutableTarget(tObj.absPosix) ||
+      classifyProtectedImmutableTarget(tObj.realPosix);
+    if (immNorm) {
+      return { decision: 'deny', kind: immNorm.kind, reason: immNorm.reason };
+    }
   }
 
-  // 2. Hardcoded secrets & live payment/cloud keys
+  // 2. Hardcoded secrets, live payment/cloud keys & GENERIC_SECRET (active at default full level)
   const secretHit = detectSecret(combinedSnippets, isParanoid);
   if (secretHit) {
     return {
@@ -778,174 +977,185 @@ function evaluateGuard(input = {}, env = process.env) {
   }
 
   // 3. Single-Owner .redline.json enforcement, censorship, compartment wall & anti-poisoning
-  if (target.basename === REDLINE_FILE) {
-    if (role === 'worker' || (activePersona && activePersona !== 'redline')) {
-      return {
-        decision: 'deny',
-        kind: 'single-owner-redline',
-        reason: `Single-owner store protection: non-owner (${role === 'worker' ? 'REDLINE_ROLE=worker' : `CREW_ACTIVE_PERSONA=${activePersona}`}) cannot write .redline.json. Append compliance proposals to .rainmaker-inbox.jsonl instead.`,
-      };
-    }
-
-    if (hasUntrustedMarkers(resulting.text || combinedSnippets)) {
-      return {
-        decision: 'deny',
-        kind: 'memory-poisoning',
-        reason: 'Blocked writing untrusted envelope payload into single-owner .redline.json (anti-poisoning gate).',
-      };
-    }
-
-    const overclaim = findLegalOverclaim(resulting.text || combinedSnippets);
-    if (overclaim) {
-      return {
-        decision: 'deny',
-        kind: 'legal-overclaim',
-        reason: `Blocked ${overclaim.label} ("${overclaim.match}") in .redline.json. RedLine emits strictly pre-flight compliance & risk readiness ("${REQUIRED_FRAMING}"), never formal legal counsel or regulatory certification.`,
-      };
-    }
-
-    if (resulting.isFull) {
-      const storeErr = checkRedlineJson(resulting.text);
-      if (storeErr) {
+  for (const tObj of targets) {
+    const tBasenames = [tObj.basename, tObj.realBasename].filter(Boolean);
+    const isRedlineStore = tBasenames.includes(REDLINE_FILE);
+    if (isRedlineStore) {
+      const tResulting = targets.length === 1 ? resulting : computeResultingContent(normalizedTool, toolInput, tObj.raw, cwd);
+      if (role === 'worker' || (activePersona && activePersona !== 'redline')) {
         return {
           decision: 'deny',
-          kind: 'redline-store-invalid',
-          reason: `Blocked invalid .redline.json write: ${storeErr}`,
+          kind: 'single-owner-redline',
+          reason: `Single-owner store protection: non-owner (${role === 'worker' ? 'REDLINE_ROLE=worker' : `CREW_ACTIVE_PERSONA=${activePersona}`}) cannot write .redline.json. Append compliance proposals to .rainmaker-inbox.jsonl instead.`,
         };
       }
 
-      // Hard Compliance Compartment Wall on commercial .redline.json
-      try {
-        const parsed = JSON.parse(resulting.text);
-        const tier = String(
-          (parsed && parsed.compartment && parsed.compartment.tier) || 'commercial'
-        ).trim().toLowerCase();
-        if (!REGULATED_TIERS.has(tier)) {
-          const markers = findRegulatedMarkers(parsed);
-          if (markers.length > 0) {
-            const kinds = markers.map((m) => m.kind).join(', ');
-            return {
-              decision: 'deny',
-              kind: 'compartment-wall',
-              reason: `Hard Compliance Compartment Wall blocked writing regulated markers [${kinds}] into commercial .redline.json. Isolate regulated workloads in a cmmc/finsec/hipaa enclave with allowGlobalExport: false.`,
-            };
-          }
+      if (hasUntrustedMarkers(tResulting.text || combinedSnippets)) {
+        return {
+          decision: 'deny',
+          kind: 'memory-poisoning',
+          reason: 'Blocked writing untrusted envelope payload into single-owner .redline.json (anti-poisoning gate).',
+        };
+      }
+
+      const overclaim = findLegalOverclaim(tResulting.text || combinedSnippets);
+      if (overclaim) {
+        return {
+          decision: 'deny',
+          kind: 'legal-overclaim',
+          reason: `Blocked ${overclaim.label} ("${overclaim.match}") in .redline.json. RedLine emits strictly pre-flight compliance & risk readiness ("${REQUIRED_FRAMING}"), never formal legal counsel or regulatory certification.`,
+        };
+      }
+
+      if (tResulting.isFull) {
+        const storeErr = checkRedlineJson(tResulting.text);
+        if (storeErr) {
+          return {
+            decision: 'deny',
+            kind: 'redline-store-invalid',
+            reason: `Blocked invalid .redline.json write: ${storeErr}`,
+          };
         }
-      } catch { /* already validated by checkRedlineJson */ }
-    } else {
-      // Partial edit fallback when file is not yet readable on disk
-      const sensitive = findSensitiveMatch(combinedSnippets);
-      if (sensitive) {
+
+        // Hard Compliance Compartment Wall on commercial .redline.json
+        try {
+          const parsed = JSON.parse(tResulting.text);
+          const tier = String(
+            (parsed && parsed.compartment && parsed.compartment.tier) || 'commercial'
+          ).trim().toLowerCase();
+          if (!REGULATED_TIERS.has(tier)) {
+            const markers = findRegulatedMarkers(parsed);
+            if (markers.length > 0) {
+              const kinds = markers.map((m) => m.kind).join(', ');
+              return {
+                decision: 'deny',
+                kind: 'compartment-wall',
+                reason: `Hard Compliance Compartment Wall blocked writing regulated markers [${kinds}] into commercial .redline.json. Isolate regulated workloads in a cmmc/finsec/hipaa enclave with allowGlobalExport: false.`,
+              };
+            }
+          }
+        } catch { /* already validated by checkRedlineJson */ }
+      } else {
+        // Partial edit fallback when file is not yet readable on disk
+        const sensitive = findSensitiveMatch(combinedSnippets);
+        if (sensitive) {
+          return {
+            decision: 'deny',
+            kind: 'redline-store-invalid',
+            reason: `Blocked censored ${sensitive.kind} in .redline.json edit.`,
+          };
+        }
+        const framingMatch = /"framing"\s*:\s*"([^"]*)"/.exec(combinedSnippets);
+        if (framingMatch && framingMatch[1] !== REQUIRED_FRAMING) {
+          return {
+            decision: 'deny',
+            kind: 'redline-store-invalid',
+            reason: `.redline.json must set framing to "${REQUIRED_FRAMING}"`,
+          };
+        }
+        if (
+          /"tier"\s*:\s*"(?:cmmc|finsec|hipaa)"/i.test(combinedSnippets) &&
+          /"allowGlobalExport"\s*:\s*true/i.test(combinedSnippets)
+        ) {
+          return {
+            decision: 'deny',
+            kind: 'compartment-wall',
+            reason: 'Hard Compliance Compartment Wall: regulated compartment cannot set allowGlobalExport: true in .redline.json.',
+          };
+        }
+        if (findRegulatedMarkers(combinedSnippets).length > 0 && !/"tier"\s*:\s*"(?:cmmc|finsec|hipaa)"/i.test(combinedSnippets)) {
+          return {
+            decision: 'deny',
+            kind: 'compartment-wall',
+            reason: 'Hard Compliance Compartment Wall blocked regulated CUI/ITAR/PHI/PAN/SSN markers in commercial .redline.json.',
+          };
+        }
+      }
+
+      if (strictLicenses) {
+        const viralReason = checkViralLicenseAddition(REDLINE_FILE, tResulting, snippets);
+        if (viralReason) {
+          return { decision: 'deny', kind: 'viral-license', reason: viralReason };
+        }
+      }
+    }
+
+    // 4. Unconditional single-owner isolation on ALL sibling .<peer>.json stores (12 core + dynamically registered) & .rainmaker-inbox.jsonl protection
+    const matchedSibling = tBasenames.find((b) => siblingStoreFiles.has(b));
+    if (matchedSibling) {
+      return {
+        decision: 'deny',
+        kind: 'single-owner-sibling',
+        reason: `Single-owner isolation: RedLine cannot directly write or mutate sibling Crew store ${matchedSibling}. Route proposals and compliance blockers via .rainmaker-inbox.jsonl instead.`,
+      };
+    }
+
+    if (tBasenames.includes(RAINMAKER_INBOX_FILE)) {
+      const tResulting = targets.length === 1 ? resulting : computeResultingContent(normalizedTool, toolInput, tObj.raw, cwd);
+      const payloadToCheck = tResulting.isFull ? tResulting.text : combinedSnippets;
+      if (combinedSnippets.includes('\r')) {
         return {
           decision: 'deny',
-          kind: 'redline-store-invalid',
-          reason: `Blocked censored ${sensitive.kind} in .redline.json edit.`,
+          kind: 'inbox-invalid',
+          reason: `${RAINMAKER_INBOX_FILE} must use LF-only (\\n) line endings (CRLF \\r is prohibited).`,
         };
       }
-      const framingMatch = /"framing"\s*:\s*"([^"]*)"/.exec(combinedSnippets);
-      if (framingMatch && framingMatch[1] !== REQUIRED_FRAMING) {
+      const err = checkCrewStoreJson(payloadToCheck, RAINMAKER_INBOX_FILE);
+      if (err) {
         return {
           decision: 'deny',
-          kind: 'redline-store-invalid',
-          reason: `.redline.json must set framing to "${REQUIRED_FRAMING}"`,
+          kind: 'inbox-invalid',
+          reason: `Blocked unsafe ${RAINMAKER_INBOX_FILE} write: ${err}`,
         };
       }
+    }
+
+    // 5. Unified $CREW_CONFIG_DIR Memory Write Authority & Enclave Wall guard
+    const memTarget = classifyCrewMemoryTarget(tObj.raw, cwd, env);
+    if (memTarget) {
+      const tResulting = targets.length === 1 ? resulting : computeResultingContent(normalizedTool, toolInput, tObj.raw, cwd);
+      const contentCheck = tResulting.isFull ? tResulting.text : combinedSnippets;
+
       if (
-        /"tier"\s*:\s*"(?:cmmc|finsec|hipaa)"/i.test(combinedSnippets) &&
-        /"allowGlobalExport"\s*:\s*true/i.test(combinedSnippets)
+        memTarget.isProtectedRedlineBucket &&
+        (hasUntrustedMarkers(contentCheck) ||
+          hasUntrustedMarkers(combinedSnippets) ||
+          UNTRUSTED_TRUST_TIER_RE.test(combinedSnippets) ||
+          UNTRUSTED_TRUST_TIER_RE.test(contentCheck))
       ) {
         return {
           decision: 'deny',
-          kind: 'compartment-wall',
-          reason: 'Hard Compliance Compartment Wall: regulated compartment cannot set allowGlobalExport: true in .redline.json.',
+          kind: 'memory-poisoning',
+          reason: `Memory Write Authority blocked untrusted payload from mutating durable memory path (${memTarget.relInsideCrew}). Untrusted external/event/cross-effort inputs cannot write preferences.jsonl or learned-skills/.`,
         };
       }
-      if (findRegulatedMarkers(combinedSnippets).length > 0 && !/"tier"\s*:\s*"(?:cmmc|finsec|hipaa)"/i.test(combinedSnippets)) {
-        return {
-          decision: 'deny',
-          kind: 'compartment-wall',
-          reason: 'Hard Compliance Compartment Wall blocked regulated CUI/ITAR/PHI/PAN/SSN markers in commercial .redline.json.',
-        };
-      }
-    }
 
-    if (strictLicenses) {
-      const viralReason = checkViralLicenseAddition(target.basename, resulting, snippets);
-      if (viralReason) {
-        return { decision: 'deny', kind: 'viral-license', reason: viralReason };
-      }
-    }
-  }
-
-  // 4. Unconditional single-owner isolation on ALL sibling .<peer>.json stores (12 core + dynamically registered) & .rainmaker-inbox.jsonl protection
-  if (siblingStoreFiles.has(target.basename)) {
-    return {
-      decision: 'deny',
-      kind: 'single-owner-sibling',
-      reason: `Single-owner isolation: RedLine cannot directly write or mutate sibling Crew store ${target.basename}. Route proposals and compliance blockers via .rainmaker-inbox.jsonl instead.`,
-    };
-  }
-
-  if (target.basename === RAINMAKER_INBOX_FILE) {
-    const payloadToCheck = resulting.isFull ? resulting.text : combinedSnippets;
-    if (combinedSnippets.includes('\r')) {
-      return {
-        decision: 'deny',
-        kind: 'inbox-invalid',
-        reason: `${RAINMAKER_INBOX_FILE} must use LF-only (\\n) line endings (CRLF \\r is prohibited).`,
-      };
-    }
-    const err = checkCrewStoreJson(payloadToCheck, RAINMAKER_INBOX_FILE);
-    if (err) {
-      return {
-        decision: 'deny',
-        kind: 'inbox-invalid',
-        reason: `Blocked unsafe ${RAINMAKER_INBOX_FILE} write: ${err}`,
-      };
-    }
-  }
-
-  // 5. Unified $CREW_CONFIG_DIR Memory Write Authority & Enclave Wall guard
-  const memTarget = classifyCrewMemoryTarget(rawFilePath, cwd, env);
-  if (memTarget) {
-    const contentCheck = resulting.isFull ? resulting.text : combinedSnippets;
-
-    if (
-      memTarget.isProtectedRedlineBucket &&
-      (hasUntrustedMarkers(contentCheck) ||
-        hasUntrustedMarkers(combinedSnippets) ||
-        UNTRUSTED_TRUST_TIER_RE.test(combinedSnippets) ||
-        UNTRUSTED_TRUST_TIER_RE.test(contentCheck))
-    ) {
-      return {
-        decision: 'deny',
-        kind: 'memory-poisoning',
-        reason: `Memory Write Authority blocked untrusted payload from mutating durable memory path (${memTarget.relInsideCrew}). Untrusted external/event/cross-effort inputs cannot write preferences.jsonl or learned-skills/.`,
-      };
-    }
-
-    if (memTarget.isCommercialMemory) {
-      const markers = findRegulatedMarkers(combinedSnippets);
-      const fullMarkers = markers.length > 0 ? markers : findRegulatedMarkers(contentCheck);
-      if (fullMarkers.length > 0 || REGULATED_METADATA_RE.test(combinedSnippets)) {
-        const kinds = fullMarkers.map((m) => m.kind).join(', ') || 'regulated-metadata';
-        return {
-          decision: 'deny',
-          kind: 'compartment-wall',
-          reason: `Hard Compliance Compartment Wall blocked regulated data [${kinds}] from entering commercial memory (${memTarget.relInsideCrew}). Route regulated memories strictly into enclaves/<enclave-id>/.`,
-        };
+      if (memTarget.isCommercialMemory) {
+        const markers = findRegulatedMarkers(combinedSnippets);
+        const fullMarkers = markers.length > 0 ? markers : findRegulatedMarkers(contentCheck);
+        if (fullMarkers.length > 0 || REGULATED_METADATA_RE.test(combinedSnippets)) {
+          const kinds = fullMarkers.map((m) => m.kind).join(', ') || 'regulated-metadata';
+          return {
+            decision: 'deny',
+            kind: 'compartment-wall',
+            reason: `Hard Compliance Compartment Wall blocked regulated data [${kinds}] from entering commercial memory (${memTarget.relInsideCrew}). Route regulated memories strictly into enclaves/<enclave-id>/.`,
+          };
+        }
       }
     }
   }
 
   // 6. Formal Legal Counsel / Certification Overclaim Guard (for [REDLINE-REVIEW] & compliance artifacts)
-  const isGuardSelfOrTest =
-    /(?:^|\/)(?:hooks\/guard\.js|tests?\/|__tests__\/|\.maestro\/)/i.test(target.normPosix);
-  const isRedlineArtifact =
-    target.basename === REDLINE_FILE ||
+  const isGuardSelfOrTest = targets.every((tObj) =>
+    /(?:^|\/)(?:hooks\/guard\.js|tests?\/|__tests__\/|\.maestro\/)/i.test(tObj.normPosix)
+  );
+  const isRedlineArtifact = targets.some((tObj) =>
+    tObj.basename === REDLINE_FILE ||
+    tObj.realBasename === REDLINE_FILE ||
+    /redline[-_.]?(?:review|report|audit|verdict)/i.test(tObj.normPosix)
+  ) ||
     /\[REDLINE-REVIEW\b/i.test(combinedSnippets) ||
-    /\[REDLINE-REVIEW\b/i.test(resulting.text) ||
-    /redline[-_.]?(?:review|report|audit|verdict)/i.test(target.normPosix);
+    /\[REDLINE-REVIEW\b/i.test(resulting.text);
 
   if (isRedlineArtifact || !isGuardSelfOrTest) {
     const overclaim = findLegalOverclaim(combinedSnippets);
@@ -958,21 +1168,27 @@ function evaluateGuard(input = {}, env = process.env) {
     }
   }
 
-  // 7. Paranoid / REDLINE_STRICT_LICENSES viral license & unsafe TLS/shell checks
-  if (strictLicenses && (target.basename === 'package.json' || target.basename === REDLINE_FILE)) {
-    const viralReason = checkViralLicenseAddition(target.basename, resulting, snippets);
-    if (viralReason) {
-      return { decision: 'deny', kind: 'viral-license', reason: viralReason };
+  // 7. Paranoid / REDLINE_STRICT_LICENSES viral license & default-full unsafe TLS/code checks
+  if (strictLicenses) {
+    for (const tObj of targets) {
+      if (tObj.basename === 'package.json' || tObj.realBasename === 'package.json' || tObj.basename === REDLINE_FILE || tObj.realBasename === REDLINE_FILE) {
+        const tResulting = targets.length === 1 ? resulting : computeResultingContent(normalizedTool, toolInput, tObj.raw, cwd);
+        const viralReason = checkViralLicenseAddition(tObj.basename, tResulting, snippets);
+        if (viralReason) {
+          return { decision: 'deny', kind: 'viral-license', reason: viralReason };
+        }
+      }
     }
   }
 
-  if (isParanoid && !isGuardSelfOrTest) {
-    for (const pat of PARANOID_UNSAFE_PATTERNS) {
+  if (!isGuardSelfOrTest) {
+    const codePatterns = isParanoid ? PARANOID_UNSAFE_PATTERNS : UNSAFE_CODE;
+    for (const pat of codePatterns) {
       if (pat.regex.test(combinedSnippets)) {
         return {
           decision: 'deny',
-          kind: 'paranoid-unsafe-code',
-          reason: `Paranoid mode blocked unsafe pattern in ${target.basename || 'file'}: ${pat.label}.`,
+          kind: isParanoid ? 'paranoid-unsafe-code' : 'unsafe-code',
+          reason: `${isParanoid ? 'Paranoid mode' : 'RedLine guard'} blocked unsafe pattern in ${target.basename || 'file'}: ${pat.label}.`,
         };
       }
     }
@@ -1011,9 +1227,17 @@ if (require.main === module) {
 }
 
 module.exports = {
+  FILE_TOOLS,
+  SHELL_TOOLS,
+  GENERIC_SECRET,
+  UNSAFE_SHELL,
+  UNSAFE_CODE,
   SIBLING_STORE_FILES,
   resolveSiblingStoreFiles,
   normalizePosixPath,
+  resolveRealPathBestEffort,
+  extractApplyPatchTargets,
+  extractToolFilePaths,
   classifyProtectedImmutableTarget,
   classifyCrewMemoryTarget,
   detectSecret,
