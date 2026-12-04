@@ -2,10 +2,15 @@
 // Shared helpers for RedLine (Juris Jules — Julian <-> Julia) hooks.
 // Zero external dependencies (Node >=18 built-ins only), no network calls.
 
-const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createHash, randomBytes } = require('crypto');
+const { createHash } = require('crypto');
+const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  readRegularFileSafe,
+  atomicWriteFileSafe,
+} = require('../lib/fs-safe');
 
 const LEVELS = ['lite', 'full', 'paranoid'];
 const DEFAULT_LEVEL = 'full';
@@ -56,8 +61,14 @@ function telemetryDir(env = process.env) {
 function readLocalConfig(env = process.env) {
   try {
     const cfgPath = path.join(configBase(env), 'redline', 'config.json');
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    const raw = readRegularFileSafe(cfgPath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: cfgPath,
+    });
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -91,19 +102,13 @@ function atomicWriteFileSync(filePath, content, options = {}) {
   const dirMode = options.dirMode !== undefined ? options.dirMode : 0o700;
   const fileMode = options.mode !== undefined ? options.mode : 0o600;
   const encoding = options.encoding || 'utf8';
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: dirMode });
-  const suffix = `${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  const tmpPath = `${filePath}.${suffix}`;
-  try {
-    fs.writeFileSync(tmpPath, content, { encoding, mode: fileMode });
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch { /* ignore cleanup errors */ }
-    throw err;
-  }
+  atomicWriteFileSafe(filePath, content, {
+    dirMode,
+    mode: fileMode,
+    encoding,
+    fsync: options.fsync !== undefined ? options.fsync : true,
+    label: options.label || filePath,
+  });
 }
 
 // One hashed file per session so parallel agents (Maestro, worktrees) never collide.
@@ -122,8 +127,15 @@ function readLevel(sessionId, env = process.env) {
   const file = statePath(sessionId, env);
   if (file) {
     try {
-      const v = normalizeLevel(fs.readFileSync(file, 'utf8'));
-      if (v) return v;
+      const raw = readRegularFileSafe(file, {
+        maxBytes: 1024,
+        allowMissing: true,
+        label: file,
+      });
+      if (raw !== null) {
+        const v = normalizeLevel(raw);
+        if (v) return v;
+      }
     } catch { /* no state yet */ }
   }
   return defaultLevel(env);
@@ -152,14 +164,21 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
     const file = guardStatsPath(env);
     let data = { total: 0, sessions: {}, projects: {}, byKind: {} };
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
-        data = {
-          total: Number(parsed.total) || 0,
-          sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
-          projects: parsed.projects && typeof parsed.projects === 'object' ? parsed.projects : {},
-          byKind: parsed.byKind && typeof parsed.byKind === 'object' ? parsed.byKind : {},
-        };
+      const raw = readRegularFileSafe(file, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        allowMissing: true,
+        label: file,
+      });
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (isPlainObject(parsed)) {
+          data = {
+            total: Number(parsed.total) || 0,
+            sessions: isPlainObject(parsed.sessions) ? parsed.sessions : {},
+            projects: isPlainObject(parsed.projects) ? parsed.projects : {},
+            byKind: isPlainObject(parsed.byKind) ? parsed.byKind : {},
+          };
+        }
       }
     } catch { /* fresh stats */ }
 
@@ -170,8 +189,11 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
     data.total += 1;
     data.sessions[sid] = (Number(data.sessions[sid]) || 0) + 1;
     data.byKind[normKind] = (Number(data.byKind[normKind]) || 0) + 1;
-    if (!data.projects[proj] || typeof data.projects[proj] !== 'object') {
+    if (!isPlainObject(data.projects[proj])) {
       data.projects[proj] = { blocks: 0, byKind: {} };
+    }
+    if (!isPlainObject(data.projects[proj].byKind)) {
+      data.projects[proj].byKind = {};
     }
     data.projects[proj].blocks = (Number(data.projects[proj].blocks) || 0) + 1;
     data.projects[proj].byKind[normKind] = (Number(data.projects[proj].byKind[normKind]) || 0) + 1;
@@ -185,14 +207,22 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
 
 function readGuardStats(env = process.env) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(guardStatsPath(env), 'utf8'));
-    if (parsed && typeof parsed === 'object') {
-      return {
-        total: Number(parsed.total) || 0,
-        sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
-        projects: parsed.projects && typeof parsed.projects === 'object' ? parsed.projects : {},
-        byKind: parsed.byKind && typeof parsed.byKind === 'object' ? parsed.byKind : {},
-      };
+    const file = guardStatsPath(env);
+    const raw = readRegularFileSafe(file, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: file,
+    });
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (isPlainObject(parsed)) {
+        return {
+          total: Number(parsed.total) || 0,
+          sessions: isPlainObject(parsed.sessions) ? parsed.sessions : {},
+          projects: isPlainObject(parsed.projects) ? parsed.projects : {},
+          byKind: isPlainObject(parsed.byKind) ? parsed.byKind : {},
+        };
+      }
     }
   } catch { /* fresh */ }
   return { total: 0, sessions: {}, projects: {}, byKind: {} };
@@ -207,7 +237,8 @@ function readInput(timeoutMs = 1000) {
       if (done) return;
       done = true;
       try {
-        resolve(JSON.parse(raw.replace(/^\uFEFF/, '') || '{}'));
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, '') || '{}');
+        resolve(isPlainObject(parsed) ? parsed : {});
       } catch {
         resolve({});
       }
@@ -257,7 +288,10 @@ function rules(level = DEFAULT_LEVEL, persona = DEFAULT_PERSONA) {
   let body = '';
   for (const candidate of [SKILL_PATH, AGENTS_PATH]) {
     try {
-      const raw = fs.readFileSync(candidate, 'utf8');
+      const raw = readRegularFileSafe(candidate, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        label: candidate,
+      });
       body = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
       if (body) break;
     } catch { /* try next */ }

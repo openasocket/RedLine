@@ -26,10 +26,10 @@ function makeTempDir(prefix = 'redline-portable-') {
 }
 
 // ============================================================================
-// 1. 8-Harness Manifest Parity & Dynamic ESM Adapter Imports
+// 1. 9-Harness Manifest Parity, Relative Paths & Dynamic ESM Adapter Imports
 // ============================================================================
 
-test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and clean ESM dynamic imports', async () => {
+test('9-harness manifests satisfy hook-key invariants, relative-path resolution, shared pitch parity, and clean ESM dynamic imports', async () => {
   // hooks/hooks.json MUST NOT exist; hooks/claude-hooks.json MUST exist
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'hooks', 'hooks.json')), false, 'hooks/hooks.json must NOT exist');
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'hooks', 'claude-hooks.json')), true, 'hooks/claude-hooks.json must exist');
@@ -71,11 +71,15 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
   // Shared pitch verbatim across package.json, all harness manifests, and README.md
   const pkg = readJson('package.json');
   const claudeMarket = readJson('.claude-plugin/marketplace.json');
+  const cursorPlugin = readJson('.cursor-plugin/plugin.json');
+  const cursorMarket = readJson('.cursor-plugin/marketplace.json');
   const ghPlugin = readJson('.github/plugin/plugin.json');
   const rootPlugin = readJson('plugin.json');
 
   assert.equal(claudePlugin.version, pkg.version);
   assert.equal(codexPlugin.version, pkg.version);
+  assert.equal(cursorPlugin.version, pkg.version);
+  assert.equal(cursorMarket.metadata.version, pkg.version);
   assert.equal(ghPlugin.version, pkg.version);
   assert.equal(geminiExt.version, pkg.version);
   assert.equal(rootPlugin.version, pkg.version);
@@ -87,10 +91,44 @@ test('8-harness manifests satisfy hook-key invariants, shared pitch parity, and 
   assert.equal(claudeMarket.description, SHARED_PITCH);
   assert.equal(claudeMarket.plugins[0].description, SHARED_PITCH);
   assert.equal(codexPlugin.description, SHARED_PITCH);
+  assert.equal(cursorPlugin.description, SHARED_PITCH);
+  assert.equal(cursorMarket.metadata.description, SHARED_PITCH);
+  assert.equal(cursorMarket.plugins[0].description, SHARED_PITCH);
   assert.equal(ghPlugin.description, SHARED_PITCH);
   assert.equal(grokMarket.plugins[0].description, SHARED_PITCH);
   assert.equal(rootPlugin.description, SHARED_PITCH);
   assert.equal(geminiExt.description, SHARED_PITCH);
+
+  // Every relative path declared in harness manifests must resolve to an existing path inside REPO_ROOT
+  const manifestPathSpecs = [
+    { file: 'plugin.json', keys: ['skills', 'agents'] },
+    { file: '.cursor-plugin/plugin.json', keys: ['rules', 'skills', 'agents', 'hooks'] },
+    { file: '.claude-plugin/plugin.json', keys: ['hooks'] },
+    { file: '.codex-plugin/plugin.json', keys: ['skills'] },
+    { file: '.github/plugin/plugin.json', keys: ['skills'] },
+    { file: 'gemini-extension.json', keys: ['contextFileName'] },
+  ];
+  for (const spec of manifestPathSpecs) {
+    const manifest = readJson(spec.file);
+    for (const key of spec.keys) {
+      const rawVal = manifest[key];
+      assert.ok(rawVal !== undefined && rawVal !== null, `${spec.file} missing expected path field "${key}"`);
+      const targets = Array.isArray(rawVal) ? rawVal : [rawVal];
+      assert.ok(targets.length > 0, `${spec.file} field "${key}" must not be empty`);
+      for (const relTarget of targets) {
+        assert.equal(typeof relTarget, 'string', `${spec.file}.${key} entry must be a string`);
+        assert.equal(path.isAbsolute(relTarget), false, `${spec.file}.${key} must be relative: ${relTarget}`);
+        const resolved = path.resolve(REPO_ROOT, relTarget);
+        const relFromRoot = path.relative(REPO_ROOT, resolved);
+        assert.equal(
+          relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot),
+          false,
+          `${spec.file}.${key} escapes repository root: ${relTarget}`
+        );
+        assert.equal(fs.existsSync(resolved), true, `${spec.file}.${key} target does not exist on disk: ${relTarget}`);
+      }
+    }
+  }
 
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
   assert.ok(readme.includes(SHARED_PITCH), 'README.md must contain verbatim shared pitch');
@@ -118,6 +156,7 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
   const requiredCoreFiles = [
     'AGENTS.md',
     'CREW_PROTOCOL.md',
+    'INSTALL.md',
     'LICENSE',
     'README.md',
     'SPEC.md',
@@ -130,13 +169,17 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
     '.claude-plugin/plugin.json',
     '.claude-plugin/marketplace.json',
     '.codex-plugin/plugin.json',
+    '.cursor-plugin/plugin.json',
+    '.cursor-plugin/marketplace.json',
     '.crew/universe-links.json',
     '.github/copilot-instructions.md',
     '.github/plugin/plugin.json',
+    '.github/workflows/ci.yml',
     '.grok-plugin/marketplace.json',
     '.opencode/plugins/redline.mjs',
     'pi-extension/package.json',
     'pi-extension/index.js',
+    'lib/fs-safe.js',
     'agents/redline.md',
     'agents/redline-auditor.md',
     'skills/redline/SKILL.md',
@@ -163,7 +206,10 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
     'hooks/subagent-start.js',
     'templates/sparks.yaml',
     '.crew/sparks.example.yaml',
+    'scripts/antigravity-mode.js',
     'scripts/build-assets.mjs',
+    'scripts/codex-config.js',
+    'scripts/cursor-sync.js',
     'scripts/install-all.js',
     'test/hooks.test.js',
     'test/memory.test.js',
@@ -499,7 +545,7 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
       noPull: true,
     });
     assert.equal(syncReport.dryRun, false);
-    assert.ok(installer.formatSyncReport(syncReport).includes('RedLine 8-Harness Installer'));
+    assert.ok(installer.formatSyncReport(syncReport).includes('RedLine 9-Harness Installer'));
 
     // Claude verified & old cache pruned while sibling preserved
     assert.equal(fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'cache', 'redline', 'redline', syncReport.version)), true);
@@ -590,6 +636,13 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
   assert.equal(manifest.memoryNamespace, 'memory/agents/redline');
   assert.equal(manifest.enclaveAware, true);
   assert.equal(manifest.installerScript, 'scripts/install-all.js');
+  assert.deepEqual(manifest.installerTargets, {
+    schemaVersion: 1,
+    flag: '--harness',
+    format: 'csv',
+    harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
+  });
+  assert.deepEqual(manifest.installerTargets.harnesses, [...installer.VALID_HARNESS_IDS]);
 
   // Verify skills match actual directories under skills/
   const actualSkillDirs = fs
@@ -599,9 +652,13 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
     .sort();
   assert.deepEqual([...manifest.skills].sort(), actualSkillDirs);
 
-  // Verify installer strict loader accepts repo-root crew-persona.json
+  // Verify installer strict loader accepts repo-root crew-persona.json and strips installerTargets
+  // for Rust #[serde(deny_unknown_fields)] drop-in registry compatibility
+  const expectedDropIn = { ...manifest };
+  delete expectedDropIn.installerTargets;
   const loaded = installer.loadPersonaManifest(REPO_ROOT);
-  assert.deepEqual(loaded, manifest);
+  assert.equal(Object.prototype.hasOwnProperty.call(loaded, 'installerTargets'), false);
+  assert.deepEqual(loaded, expectedDropIn);
 
   // (b) Hermetic drop-in presence registration & --dry-run zero-write guarantee
   const tmp = makeTempDir('rl-registry-');
@@ -655,7 +712,12 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
     assert.deepEqual(personaEntries, ['redline.json']);
 
     const writtenDescriptor = JSON.parse(fs.readFileSync(expectedDescriptor, 'utf8'));
-    assert.deepEqual(writtenDescriptor, manifest);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(writtenDescriptor, 'installerTargets'),
+      false,
+      'drop-in registry descriptor must strip installerTargets for Rust #[serde(deny_unknown_fields)]'
+    );
+    assert.deepEqual(writtenDescriptor, expectedDropIn);
 
     const rawPresence = fs.readFileSync(expectedPresence, 'utf8');
     assert.equal(rawPresence.includes('\r'), false, 'presence.jsonl must be LF-only');
@@ -706,5 +768,275 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 7. Crew Setup Wizard Selective Harness Targeting (installerTargets + --harness)
+// ============================================================================
+
+function snapshotTree(rootDir) {
+  if (!fs.existsSync(rootDir)) return null;
+  const entries = fs.readdirSync(rootDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const out = {};
+  for (const ent of entries) {
+    const full = path.join(rootDir, ent.name);
+    if (ent.isSymbolicLink()) out[ent.name] = { symlink: fs.readlinkSync(full) };
+    else if (ent.isDirectory()) out[ent.name] = snapshotTree(full);
+    else out[ent.name] = fs.readFileSync(full, 'utf8');
+  }
+  return out;
+}
+
+test('scripts/install-all.js supports selective --harness / --harnesses targeting, fails closed on invalid IDs, strips installerTargets in drop-in registry, and labels all harnesses cleanly', () => {
+  // 7a. CLI argument parsing (space-separated, =, alias, repeatable, CSV, deduplicated)
+  assert.equal(installer.parseCliArgs(['--dry-run']).harnesses, undefined);
+  assert.deepEqual(installer.parseCliArgs(['--harness', 'claude']).harnesses, ['claude']);
+  assert.deepEqual(installer.parseCliArgs(['--harness=claude,codex']).harnesses, ['claude', 'codex']);
+  assert.deepEqual(installer.parseCliArgs(['--harnesses', 'copilot,grok']).harnesses, ['copilot', 'grok']);
+  assert.deepEqual(installer.parseCliArgs(['--harnesses=antigravity,gemini']).harnesses, ['antigravity', 'gemini']);
+  assert.deepEqual(
+    installer.parseCliArgs(['--harness', 'pi', '--harnesses=opencode,cursor', '--harness', 'pi']).harnesses,
+    ['pi', 'opencode', 'cursor']
+  );
+
+  // 7b. Fail-closed rejection on invalid or empty harness selectors
+  for (const badArgs of [
+    ['--harness'],
+    ['--harnesses'],
+    ['--harness', '--dry-run'],
+    ['--harness='],
+    ['--harnesses='],
+    ['--harness', ''],
+    ['--harness', '   '],
+    ['--harness', 'claude,'],
+    ['--harness', ',claude'],
+    ['--harness', 'bogus'],
+    ['--harness=bogus'],
+    ['--harnesses=claude,bogus'],
+    ['--harness', 'Claude'],
+    ['--harness', '../codex'],
+  ]) {
+    assert.throws(() => installer.parseCliArgs(badArgs), /Invalid --harness/, `Expected rejection for ${JSON.stringify(badArgs)}`);
+  }
+  assert.throws(() => installer.syncAllHarnesses({ harnesses: ['bogus'], dryRun: true, noPull: true }), /Invalid --harness/);
+  assert.throws(() => installer.syncAllHarnesses({ harnesses: [], dryRun: true, noPull: true }), /Invalid --harness/);
+
+  // 7c. --help documents --harness <id[,id...]>
+  const helpProc = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'scripts', 'install-all.js'), '--help'],
+    { encoding: 'utf8', shell: false, timeout: 10000 }
+  );
+  assert.equal(helpProc.status, 0);
+  assert.match(helpProc.stdout, /--harness <id\[,id\.\.\.\]>/);
+
+  // 7d. Isolated HOME end-to-end test: --harness claude mutates ONLY claude, leaves all unselected harnesses untouched
+  const tmp = makeTempDir('rl-harness-target-');
+  try {
+    const fakeHome = path.join(tmp, 'home');
+    const fakeXdg = path.join(fakeHome, '.config');
+    const fakeCrewDir = path.join(fakeXdg, 'crew');
+
+    const writeFixture = (rel, content) => {
+      const full = path.join(fakeHome, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    // Populate all 9 harness roots on disk
+    writeFixture('.claude/settings.json', JSON.stringify({ enabledPlugins: { 'peer@peer': true } }, null, 2));
+    writeFixture('.codex/config.toml', '[features]\nmulti_agent = false\n');
+    writeFixture('.copilot/untouched.marker', 'copilot-keep\n');
+    writeFixture('.grok/config.toml', '[plugins]\nenabled = ["peer"]\n');
+    writeFixture('.gemini/config/untouched.marker', 'antigravity-keep\n');
+    writeFixture('.gemini/extensions/untouched.marker', 'gemini-keep\n');
+    writeFixture('.pi/untouched.marker', 'pi-keep\n');
+    writeFixture('.config/opencode/untouched.marker', 'opencode-keep\n');
+    writeFixture('.cursor/hooks.json', JSON.stringify({ version: 1, hooks: {} }, null, 2));
+
+    const isoEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: fakeXdg,
+      CREW_CONFIG_DIR: fakeCrewDir,
+      CLAUDE_CONFIG_DIR: path.join(fakeHome, '.claude'),
+      CODEX_HOME: path.join(fakeHome, '.codex'),
+      CURSOR_CONFIG_DIR: path.join(fakeHome, '.cursor'),
+      PATH: '',
+    };
+
+    // Invalid CLI flag exits 1 and mutates zero files
+    const badProc = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'scripts', 'install-all.js'), '--harness', 'bogus', '--no-pull'],
+      { encoding: 'utf8', env: isoEnv, shell: false, timeout: 10000 }
+    );
+    assert.equal(badProc.status, 1, 'Invalid --harness bogus must exit 1');
+    assert.match(badProc.stderr, /Invalid --harness/);
+    assert.equal(fs.existsSync(fakeCrewDir), false, 'Invalid --harness must not create CREW_CONFIG_DIR');
+
+    // Snapshot every unselected harness directory before running --harness claude
+    const unselectedDirs = [
+      '.codex',
+      '.copilot',
+      '.grok',
+      '.gemini',
+      '.pi',
+      path.join('.config', 'opencode'),
+      '.cursor',
+    ];
+    const beforeSnapshots = Object.fromEntries(
+      unselectedDirs.map((rel) => [rel, snapshotTree(path.join(fakeHome, rel))])
+    );
+
+    // Run CLI with --harness claude --json --no-pull
+    const claudeProc = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'scripts', 'install-all.js'), '--harness', 'claude', '--json', '--no-pull'],
+      { encoding: 'utf8', env: isoEnv, shell: false, timeout: 10000 }
+    );
+    assert.equal(claudeProc.status, 0, `install-all --harness claude failed: ${claudeProc.stderr}`);
+    const claudeReport = JSON.parse(claudeProc.stdout);
+    assert.deepEqual(claudeReport.selectedHarnesses, ['claude']);
+    assert.deepEqual(claudeReport.harnesses.map((h) => h.id), ['claude']);
+    assert.equal(claudeReport.harnesses[0].name, 'Claude Code');
+    assert.equal(claudeReport.harnesses[0].action, 'synced');
+
+    // Verify Claude WAS synced
+    const claudeSettings = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
+    assert.equal(claudeSettings.enabledPlugins['peer@peer'], true);
+    assert.equal(claudeSettings.enabledPlugins['redline@redline'], true);
+    assert.equal(
+      fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'marketplaces', 'redline', 'crew-persona.json')),
+      true
+    );
+
+    // Verify ALL unselected harnesses (including legacy Codex config and Cursor) are completely untouched
+    for (const rel of unselectedDirs) {
+      assert.deepEqual(
+        snapshotTree(path.join(fakeHome, rel)),
+        beforeSnapshots[rel],
+        `Unselected harness directory ${rel} must remain completely untouched`
+      );
+    }
+
+    // Verify drop-in descriptor strips installerTargets while repo crew-persona.json retains it
+    const dropInPath = path.join(fakeCrewDir, 'registry', 'personas', 'redline.json');
+    assert.equal(fs.existsSync(dropInPath), true);
+    const dropInJson = JSON.parse(fs.readFileSync(dropInPath, 'utf8'));
+    assert.equal(Object.prototype.hasOwnProperty.call(dropInJson, 'installerTargets'), false);
+    const repoManifest = readJson('crew-persona.json');
+    assert.ok(repoManifest.installerTargets && Array.isArray(repoManifest.installerTargets.harnesses));
+
+    // Verify all 9 harnesses have proper display labels (never "undefined (cursor)") in default dry-run report
+    const allDry = installer.syncAllHarnesses({
+      repoRoot: REPO_ROOT,
+      homeDir: fakeHome,
+      env: isoEnv,
+      dryRun: true,
+      noPull: true,
+    });
+    const formatted = installer.formatSyncReport(allDry);
+    assert.equal(formatted.includes('undefined'), false, `Formatted report must never print undefined:\n${formatted}`);
+    for (const id of installer.VALID_HARNESS_IDS) {
+      const entry = allDry.harnesses.find((h) => h.id === id);
+      assert.ok(entry, `Missing harness entry for ${id}`);
+      assert.equal(entry.name, installer.HARNESS_LABELS[id], `Incorrect display label for ${id}`);
+      assert.ok(
+        formatted.includes(`- ${installer.HARNESS_LABELS[id]} (${id}):`),
+        `Formatted report missing proper label for ${id}:\n${formatted}`
+      );
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 8. package.json "files" Allowlist & npm pack Tarball Hygiene
+// ============================================================================
+
+test('package.json defines a tight "files" allowlist and npm pack --dry-run --json ships clean runtime files without dev/build artifacts', () => {
+  const pkg = readJson('package.json');
+  assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json must define a non-empty "files" allowlist');
+
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const packProc = spawnSync(npmCmd, ['pack', '--dry-run', '--json'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    shell: false,
+    timeout: 20000,
+  });
+  assert.equal(packProc.status, 0, `npm pack --dry-run --json failed: ${packProc.stderr}`);
+
+  const parsed = JSON.parse(packProc.stdout);
+  assert.ok(Array.isArray(parsed) && parsed.length === 1 && Array.isArray(parsed[0].files));
+  const packedPaths = parsed[0].files.map((entry) => entry.path);
+  const packedSet = new Set(packedPaths);
+
+  // Forbidden paths/patterns that must NEVER leak into the npm tarball
+  const forbiddenPatterns = [
+    { label: 'test/', re: /^test\// },
+    { label: '*.png', re: /\.png$/i },
+    { label: 'assets/icons/', re: /^assets\/icons\// },
+    { label: '.iconset/', re: /\.iconset\//i },
+    { label: 'favicon.ico', re: /^favicon\.ico$/ },
+    { label: 'SPEC.md', re: /^SPEC\.md$/ },
+    { label: 'CLAUDE.md', re: /^CLAUDE\.md$/ },
+    { label: '.redline.json', re: /^\.redline\.json$/ },
+    { label: '.neckbeard.json', re: /^\.neckbeard\.json$/ },
+    { label: '.maestro/', re: /^\.maestro\// },
+    { label: '.crew/flashmob/', re: /^\.crew\/flashmob\// },
+    { label: '.github/workflows/', re: /^\.github\/workflows\// },
+    { label: 'rustygraphify-out/', re: /^rustygraphify-out\// },
+    { label: 'scripts/build-assets.mjs', re: /^scripts\/build-assets\.mjs$/ },
+  ];
+  for (const { label, re } of forbiddenPatterns) {
+    const leaked = packedPaths.filter((p) => re.test(p));
+    assert.deepEqual(leaked, [], `Forbidden artifact (${label}) leaked into npm pack tarball: ${leaked.join(', ')}`);
+  }
+
+  // Required runtime, doc, manifest, hook, skill, agent, rule, and installer files
+  const requiredPacked = [
+    'AGENTS.md',
+    'CREW_PROTOCOL.md',
+    'INSTALL.md',
+    'LICENSE',
+    'README.md',
+    'package.json',
+    'crew-persona.json',
+    'plugin.json',
+    'gemini-extension.json',
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/marketplace.json',
+    '.codex-plugin/plugin.json',
+    '.cursor-plugin/plugin.json',
+    '.cursor-plugin/marketplace.json',
+    '.grok-plugin/marketplace.json',
+    '.github/copilot-instructions.md',
+    '.github/plugin/plugin.json',
+    '.opencode/plugins/redline.mjs',
+    'pi-extension/package.json',
+    'pi-extension/index.js',
+    'agents/redline.md',
+    'skills/redline/SKILL.md',
+    'rules/redline.mdc',
+    'hooks/guard.js',
+    'hooks/claude-hooks.json',
+    'hooks/cursor-hooks.json',
+    'lib/fs-safe.js',
+    'templates/sparks.yaml',
+    '.crew/sparks.example.yaml',
+    '.crew/universe-links.json',
+    'scripts/install-all.js',
+    'scripts/cursor-sync.js',
+    'scripts/codex-config.js',
+    'scripts/antigravity-mode.js',
+    'assets/logo.svg',
+  ];
+  for (const rel of requiredPacked) {
+    assert.equal(packedSet.has(rel), true, `Expected required file missing from npm pack tarball: ${rel}`);
   }
 });

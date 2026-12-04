@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['18', '20', '22']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Run zero-dependency test suite
+        run: npm test
+
+      - name: Verify dry-run installer smoke check
+        run: node scripts/install-all.js --dry-run --json --no-pull > /dev/null
+
+      - name: Verify npm pack tarball hygiene
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const raw = execFileSync("npm", ["pack", "--dry-run", "--json"], { encoding: "utf8" });
+            const parsed = JSON.parse(raw);
+            const files = parsed[0].files.map((f) => f.path);
+            const forbidden = [
+              /^test\//,
+              /^\.crew\/flashmob\//,
+              /^\.github\/workflows\//,
+              /^\.redline\.json$/,
+              /^\.neckbeard\.json$/,
+              /^\.maestro\//,
+              /^rustygraphify-out\//,
+              /^CLAUDE\.md$/,
+              /^SPEC\.md$/,
+              /\.png$/i,
+              /^assets\/icons\//,
+              /^favicon\.ico$/,
+              /^scripts\/build-assets\.mjs$/,
+            ];
+            const leaks = files.filter((p) => forbidden.some((re) => re.test(p)));
+            if (leaks.length > 0) {
+              console.error("Forbidden files leaked into tarball:", leaks);
+              process.exit(1);
+            }
+            const required = [
+              "lib/fs-safe.js",
+              "INSTALL.md",
+              "crew-persona.json",
+              "plugin.json",
+              "gemini-extension.json",
+              ".claude-plugin/plugin.json",
+              ".codex-plugin/plugin.json",
+              ".cursor-plugin/plugin.json",
+              ".grok-plugin/marketplace.json",
+              ".github/plugin/plugin.json",
+              "scripts/install-all.js",
+              "scripts/cursor-sync.js",
+              "scripts/codex-config.js",
+              "scripts/antigravity-mode.js",
+            ];
+            const missing = required.filter((p) => !files.includes(p));
+            if (missing.length > 0) {
+              console.error("Required files missing from tarball:", missing);
+              process.exit(1);
+            }
+            console.log(`npm pack hygiene OK (${files.length} files).`);
+          '

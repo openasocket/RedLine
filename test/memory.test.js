@@ -533,3 +533,65 @@ test('Tier 3 GRPO scoring writes <4096B LF-only scope-isolated signals and Devia
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// 6. Hardening Regressions: O_NOFOLLOW JSONL Appends/Reads & Non-Object JSON
+// ============================================================================
+
+test('hooks/memory.js rejects symlinked JSONL append/read targets via O_NOFOLLOW and ignores non-object JSON canon', () => {
+  const { tmp, env } = makeTempEnv('rl-mem-harden-');
+  try {
+    const paths = memory.resolveMemoryPaths({ scope: 'commercial', teamSlug: 'default', env });
+    const victim = path.join(tmp, 'victim-mem.txt');
+    fs.writeFileSync(victim, 'ORIGINAL\n', 'utf8');
+
+    // 1. Symlinked causal-graph.jsonl rejected cleanly on append & read
+    fs.mkdirSync(path.dirname(paths.causalGraphFile), { recursive: true });
+    fs.symlinkSync(victim, paths.causalGraphFile);
+    assert.throws(
+      () =>
+        memory.appendCausalGraphEdge(
+          { from: 'redline', to: 'rainmaker', relation: 'escalated-to', summary: 'Should reject symlink' },
+          { env }
+        ),
+      (err) => err && err.code === 'SYMLINK_REJECTED'
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL\n');
+    assert.deepEqual(memory.readCausalGraph({ env }), []);
+
+    // 2. Symlinked grpo-signals.jsonl rejected cleanly on append & read
+    fs.mkdirSync(path.dirname(paths.grpoSignalsFile), { recursive: true });
+    fs.symlinkSync(victim, paths.grpoSignalsFile);
+    assert.throws(
+      () =>
+        memory.recordGrpoSignal({
+          signal: 'vv_accepted',
+          outcomeSummary: 'Should reject symlinked grpo file',
+          scope: 'commercial',
+          env,
+        }),
+      (err) => err && err.code === 'SYMLINK_REJECTED'
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL\n');
+    assert.deepEqual(memory.readGrpoSignals({ env }), []);
+
+    // 3. Symlinked preferences.jsonl safely ignored on read
+    fs.mkdirSync(path.dirname(paths.preferencesFile), { recursive: true });
+    const decoyJsonl = path.join(tmp, 'decoy-prefs.jsonl');
+    fs.writeFileSync(decoyJsonl, JSON.stringify({ id: 'pref-decoy', summary: 'stolen' }) + '\n', 'utf8');
+    fs.symlinkSync(decoyJsonl, paths.preferencesFile);
+    assert.deepEqual(memory.readBucket('preferences', { env }), []);
+
+    // 4. Symlinked & non-object JSON in canon-truth.json returns null safely
+    fs.mkdirSync(path.dirname(paths.canonTruthFile), { recursive: true });
+    fs.symlinkSync(victim, paths.canonTruthFile);
+    assert.equal(memory.readTeamCanon({ env }), null);
+    fs.unlinkSync(paths.canonTruthFile);
+    for (const bad of ['[]', 'null', '"canon"', '99']) {
+      fs.writeFileSync(paths.canonTruthFile, bad, 'utf8');
+      assert.equal(memory.readTeamCanon({ env }), null, `readTeamCanon must return null for ${bad}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

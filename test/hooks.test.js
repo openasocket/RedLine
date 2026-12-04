@@ -13,6 +13,8 @@ const ledger = require('../hooks/ledger');
 const scanner = require('../hooks/scanner');
 const memory = require('../hooks/memory');
 const guard = require('../hooks/guard');
+const tooling = require('../hooks/tooling');
+const cursorAdapter = require('../hooks/cursor-adapter');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -1531,6 +1533,467 @@ test('hooks/ensemble.js Layer 2 detectHarness scopes runtime scans to the active
     const unscoped = ensemble.detectCrewEnsemble('redline', ws, baseEnv);
     assert.equal(unscoped.scopedHarness, null);
     assert.deepEqual(unscoped.installedPeers, ['headhoncho', 'neckbeard', 'hipster', 'redline']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 10. Hardening Regressions (Bug Classes 1, 4, 5, 6: O_NOFOLLOW, Plain-Object
+//     JSON Validation, Safe Atomic Writes/Appends, Windows PATHEXT Allowlist)
+// ============================================================================
+
+test('hooks/ledger.js rejects symlinked .rainmaker-inbox.jsonl (O_NOFOLLOW) and ignores symlinked/non-object JSON stores', () => {
+  const tmp = makeTempDir('rl-ledger-harden-');
+  try {
+    const ws = path.join(tmp, 'ws');
+    fs.mkdirSync(ws, { recursive: true });
+    const env = makeIsolatedEnv(tmp);
+
+    // 1. Symlinked .rainmaker-inbox.jsonl rejected cleanly on append & read
+    const victim = path.join(tmp, 'victim-inbox.txt');
+    fs.writeFileSync(victim, 'ORIGINAL\n', 'utf8');
+    const inboxPath = path.join(ws, '.rainmaker-inbox.jsonl');
+    fs.symlinkSync(victim, inboxPath);
+
+    assert.throws(
+      () =>
+        ledger.appendInboxEscalation(
+          ws,
+          { id: 'rl-sym-1', kind: 'license-trap', verdict: 'BLOCK', summary: 'Should fail on symlink' },
+          env
+        ),
+      (err) => err && err.code === 'SYMLINK_REJECTED'
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL\n');
+    assert.equal(ledger.readPendingInboxCount(ws), 0);
+
+    // 2. Non-object JSON in .redline.json safely rejected by readLedger
+    const redlinePath = path.join(ws, '.redline.json');
+    for (const bad of ['[]', 'null', '"str"', '42']) {
+      fs.writeFileSync(redlinePath, bad, 'utf8');
+      assert.equal(ledger.readLedger(ws, env), null, `readLedger must return null for ${bad}`);
+    }
+
+    // 3. Symlinked .redline.json safely ignored by readLedger and rejected by writeLedger
+    fs.unlinkSync(redlinePath);
+    fs.symlinkSync(victim, redlinePath);
+    assert.equal(ledger.readLedger(ws, env), null);
+    assert.throws(
+      () => ledger.writeLedger(ws, { distributionModel: 'saas' }, env),
+      (err) => err && err.code === 'SYMLINK_REJECTED'
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL\n');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks/lib.js & hooks/cursor-adapter.js safely reject non-object JSON in readInput, config, stats, and stdin', () => {
+  const tmp = makeTempDir('rl-json-harden-');
+  try {
+    const env = makeIsolatedEnv(tmp);
+    const cfgDir = path.join(env.XDG_CONFIG_HOME, 'redline');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const cfgPath = path.join(cfgDir, 'config.json');
+    const statsPath = lib.guardStatsPath(env);
+
+    // Non-object JSON in config.json and guard-stats.json safely ignored
+    for (const bad of ['[]', '"paranoid"', 'null', '123']) {
+      fs.writeFileSync(cfgPath, bad, 'utf8');
+      assert.equal(lib.defaultLevel(env), 'full');
+      assert.equal(lib.defaultPersona(env), 'julian');
+
+      fs.writeFileSync(statsPath, bad, 'utf8');
+      assert.deepEqual(lib.readGuardStats(env), { total: 0, sessions: {}, projects: {}, byKind: {} });
+    }
+
+    // atomicWriteFileSync rejects symlink target and leaves zero .tmp leaks
+    const victim = path.join(tmp, 'lib-victim.txt');
+    fs.writeFileSync(victim, 'SAFE', 'utf8');
+    const symTarget = path.join(env.REDLINE_STATE_DIR, 'sym-state');
+    fs.symlinkSync(victim, symTarget);
+    assert.throws(
+      () => lib.atomicWriteFileSync(symTarget, 'pwned'),
+      (err) => err && err.code === 'SYMLINK_REJECTED'
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'SAFE');
+    assert.deepEqual(
+      fs.readdirSync(env.REDLINE_STATE_DIR).filter((n) => n.endsWith('.tmp')),
+      []
+    );
+
+    // hooks/lib.js readInput validates plain object on stdin (arrays/strings/null -> {})
+    for (const rawPayload of ['[]', '"str"', 'null', '42']) {
+      const res = spawnSync(
+        process.execPath,
+        ['-e', 'const lib = require("./hooks/lib"); lib.readInput(500).then((v) => process.stdout.write(JSON.stringify(v)));'],
+        {
+          cwd: REPO_ROOT,
+          input: rawPayload,
+          encoding: 'utf8',
+          timeout: 5000,
+          shell: false,
+        }
+      );
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout, '{}', `lib.readInput must return {} for ${rawPayload}`);
+    }
+
+    // hooks/cursor-adapter.js safely handles non-object JSON on stdin and normalizeCursorPayload
+    for (const badVal of [[], 'str', null, 42]) {
+      const normalized = cursorAdapter.normalizeCursorPayload('preToolUse', badVal);
+      assert.equal(normalized.harness, 'cursor');
+      assert.equal(normalized.session_id, 'cursor-default');
+      assert.deepEqual(normalized.tool_input, {});
+    }
+
+    for (const rawPayload of ['[]', '"str"', 'null']) {
+      const res = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, 'hooks', 'cursor-adapter.js'), 'preToolUse'],
+        {
+          input: rawPayload,
+          encoding: 'utf8',
+          env,
+          timeout: 8000,
+          shell: false,
+        }
+      );
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(JSON.parse(res.stdout), { permission: 'allow' });
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks/ensemble.js & hooks/guard.js safely reject symlinked, oversized, and non-object JSON files', () => {
+  const tmp = makeTempDir('rl-ens-guard-harden-');
+  try {
+    const ws = path.join(tmp, 'ws');
+    fs.mkdirSync(ws, { recursive: true });
+    const env = makeIsolatedEnv(tmp);
+    fs.mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true });
+
+    // Symlinked & non-object ~/.claude/settings.json safely ignored
+    const settingsPath = path.join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+    const decoySettings = path.join(tmp, 'decoy-settings.json');
+    fs.writeFileSync(decoySettings, JSON.stringify({ enabledPlugins: { 'neckbeard@neckbeard': true } }), 'utf8');
+    fs.symlinkSync(decoySettings, settingsPath);
+
+    const ensSym = ensemble.detectCrewEnsemble('redline', ws, { ...env, CREW_HARNESS: 'claude' });
+    assert.deepEqual(ensSym.installedPeers, ['redline'], 'symlinked settings.json must not be followed');
+
+    fs.unlinkSync(settingsPath);
+    fs.writeFileSync(settingsPath, '["not", "an", "object"]', 'utf8');
+    const ensArr = ensemble.detectCrewEnsemble('redline', ws, { ...env, CREW_HARNESS: 'claude' });
+    assert.deepEqual(ensArr.installedPeers, ['redline'], 'array settings.json must be ignored');
+
+    // hooks/guard.js computeResultingContent refuses symlinked and oversized (> 1 MiB) files safely
+    const sid = 'guard-read-safe-1';
+    lib.writeLevel(sid, 'full', env);
+    const outsideSecret = path.join(tmp, 'outside.txt');
+    fs.writeFileSync(outsideSecret, 'old-token-value\n', 'utf8');
+    const symFile = path.join(ws, 'sym-edit.js');
+    fs.symlinkSync(outsideSecret, symFile);
+
+    const editSym = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Edit',
+        tool_input: { file_path: 'sym-edit.js', old_string: 'old-token-value', new_string: 'const ok = 1;' },
+      },
+      env
+    );
+    assert.equal(editSym.decision, 'allow');
+
+    const hugeFile = path.join(ws, 'huge.js');
+    fs.writeFileSync(hugeFile, 'a'.repeat(1024 * 1024 + 64), 'utf8');
+    const editHuge = guard.evaluateGuard(
+      {
+        session_id: sid,
+        cwd: ws,
+        tool_name: 'Edit',
+        tool_input: { file_path: 'huge.js', old_string: 'a', new_string: 'const ok = 2;' },
+      },
+      env
+    );
+    assert.equal(editHuge.decision, 'allow');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks/tooling.js enforces Windows PATHEXT allowlist (.EXE/.CMD/.BAT/.COM only) and safe atomic config writes', () => {
+  const tmp = makeTempDir('rl-tooling-pathext-');
+  try {
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+
+    // Create script files with dangerous extensions that MUST NEVER be resolved as binaries
+    for (const ext of ['.ps1', '.PS1', '.vbs', '.VBS', '.wsh', '.WSH', '.js', '.JS']) {
+      fs.writeFileSync(path.join(binDir, `st${ext}`), 'echo evil\n', 'utf8');
+    }
+
+    const hostileEnv = {
+      PATH: binDir,
+      PATHEXT: '.PS1;.VBS;.WSH;.JS;.EXE;.CMD;.BAT;.COM',
+    };
+    assert.deepEqual(tooling.resolveWindowsPathExts(hostileEnv), ['.EXE', '.CMD', '.BAT', '.COM']);
+    assert.equal(
+      tooling.findExecutableOnPath('st', hostileEnv, 'win32'),
+      null,
+      'findExecutableOnPath must never resolve .ps1/.vbs/.wsh/.js on Windows'
+    );
+
+    // Even when PATHEXT contains ONLY .PS1, nothing is resolved
+    assert.equal(
+      tooling.findExecutableOnPath('st', { PATH: binDir, PATHEXT: '.PS1;.VBS' }, 'win32'),
+      null
+    );
+
+    // An allowlisted .EXE binary IS resolved cleanly
+    const exePath = path.join(binDir, 'st.EXE');
+    fs.writeFileSync(exePath, 'MZ', 'utf8');
+    assert.equal(tooling.findExecutableOnPath('st', hostileEnv, 'win32'), exePath);
+
+    // writeLocalRedlineToolingConfig rejects symlinked config and leaves zero .tmp files
+    const env = makeIsolatedEnv(tmp);
+    const cfgPath = tooling.resolveRedlineConfigPath(env);
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    const victim = path.join(tmp, 'tooling-victim.json');
+    fs.writeFileSync(victim, '{"original":true}\n', 'utf8');
+    fs.symlinkSync(victim, cfgPath);
+
+    assert.throws(
+      () => tooling.writeLocalRedlineToolingConfig({ sloptimize: 'enabled', graphNavigation: 'auto' }, { env }),
+      /symlink/i
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), '{"original":true}\n');
+    assert.deepEqual(
+      fs.readdirSync(path.dirname(cfgPath)).filter((n) => n.endsWith('.tmp')),
+      []
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks/tooling.js rejects symlinked parent dirs on read and fails closed on corrupt/non-object config without wiping config.json', () => {
+  const tmp = makeTempDir('rl-tooling-harden-');
+  try {
+    // 1. Symlinked parent directory rejected on read (local config, crew registry, and prompt guide)
+    const realDir = path.join(tmp, 'real-dir');
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(realDir, 'config.json'),
+      JSON.stringify({ toolingIntegration: { sloptimize: 'enabled', graphNavigation: 'enabled' } }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(realDir, 'registry.json'),
+      JSON.stringify({ executiveModel: { toolingIntegration: { sloptimize: 'disabled' } } }),
+      'utf8'
+    );
+    const realPrompt = path.join(realDir, 'sloptimize.md');
+    fs.writeFileSync(realPrompt, '# SlopTimize Guide\nUse st.\n', 'utf8');
+
+    const env = makeIsolatedEnv(tmp);
+    const symRedlineDir = path.join(env.XDG_CONFIG_HOME, 'redline');
+    fs.symlinkSync(realDir, symRedlineDir);
+    assert.equal(
+      tooling.readLocalRedlineConfig(env),
+      null,
+      'readLocalRedlineConfig must reject config under symlinked parent directory'
+    );
+
+    const symCrewDir = path.join(tmp, 'sym-crew');
+    fs.symlinkSync(realDir, symCrewDir);
+    const regThroughSym = tooling.readCrewRegistryTooling({ ...env, CREW_CONFIG_DIR: symCrewDir });
+    assert.equal(regThroughSym.sloptimize, null, 'readCrewRegistryTooling must reject registry under symlinked parent dir');
+
+    const symPromptsDir = path.join(tmp, 'sym-prompts');
+    fs.symlinkSync(realDir, symPromptsDir);
+    const promptViaSymDir = path.join(symPromptsDir, 'sloptimize.md');
+    assert.equal(
+      tooling.validatePromptFilePath(promptViaSymDir),
+      null,
+      'validatePromptFilePath must reject prompt under symlinked parent dir'
+    );
+    const lazyLoadSym = tooling.loadLazyToolingGuide('sloptimize', {
+      sloptimize: { active: true, promptPath: promptViaSymDir },
+    });
+    assert.equal(lazyLoadSym.loaded, false);
+
+    // Writing through symlinked parent dir also fails closed without touching target
+    assert.throws(
+      () => tooling.writeLocalRedlineToolingConfig({ sloptimize: 'disabled', graphNavigation: 'disabled' }, { env }),
+      (err) => err && err.code === 'SYMLINK_REJECTED'
+    );
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(realDir, 'config.json'), 'utf8')),
+      { toolingIntegration: { sloptimize: 'enabled', graphNavigation: 'enabled' } }
+    );
+
+    // 2. Corrupt JSON and non-object JSON ([]) fail closed in writeLocalRedlineToolingConfig without wiping config.json
+    fs.unlinkSync(symRedlineDir);
+    fs.mkdirSync(symRedlineDir, { recursive: true });
+    const cfgPath = tooling.resolveRedlineConfigPath(env);
+
+    const corruptBody = '{ "persona": "julia", broken';
+    fs.writeFileSync(cfgPath, corruptBody, 'utf8');
+    assert.throws(
+      () => tooling.writeLocalRedlineToolingConfig({ sloptimize: 'enabled', graphNavigation: 'auto' }, { env }),
+      (err) => err && err.code === 'INVALID_JSON'
+    );
+    assert.equal(
+      fs.readFileSync(cfgPath, 'utf8'),
+      corruptBody,
+      'writeLocalRedlineToolingConfig must not wipe corrupt config.json'
+    );
+
+    const arrayBody = '["not", "an", "object"]\n';
+    fs.writeFileSync(cfgPath, arrayBody, 'utf8');
+    assert.throws(
+      () => tooling.writeLocalRedlineToolingConfig({ sloptimize: 'enabled', graphNavigation: 'auto' }, { env }),
+      (err) => err && err.code === 'INVALID_JSON_OBJECT'
+    );
+    assert.equal(
+      fs.readFileSync(cfgPath, 'utf8'),
+      arrayBody,
+      'writeLocalRedlineToolingConfig must not wipe non-object JSON config.json'
+    );
+
+    // Oversized config.json also fails closed without wiping
+    const oversizedBody = JSON.stringify({ pad: 'a'.repeat(256 * 1024 + 64) });
+    fs.writeFileSync(cfgPath, oversizedBody, 'utf8');
+    assert.throws(
+      () => tooling.writeLocalRedlineToolingConfig({ sloptimize: 'enabled', graphNavigation: 'auto' }, { env }),
+      (err) => err && err.code === 'FILE_TOO_LARGE'
+    );
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), oversizedBody);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hooks/scanner.js rejects symlinked manifests/lockfiles/model-cards/policy-docs via O_NOFOLLOW, bounds oversized files, and handles non-object JSON safely', () => {
+  const tmp = makeTempDir('rl-scanner-harden-');
+  try {
+    // External files containing blocked licenses / policy disclosures that MUST NEVER be read via symlinks
+    const outsideDir = path.join(tmp, 'outside');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const outsidePkg = path.join(outsideDir, 'package.json');
+    const outsideLock = path.join(outsideDir, 'package-lock.json');
+    const outsideYarn = path.join(outsideDir, 'yarn.lock');
+    const outsideCargoToml = path.join(outsideDir, 'Cargo.toml');
+    const outsideCargoLock = path.join(outsideDir, 'Cargo.lock');
+    const outsidePyproj = path.join(outsideDir, 'pyproject.toml');
+    const outsidePoetry = path.join(outsideDir, 'poetry.lock');
+    const outsideModelCard = path.join(outsideDir, 'MODEL_CARD.md');
+    const outsidePrivacy = path.join(outsideDir, 'PRIVACY.md');
+    const outsideSource = path.join(outsideDir, 'leak.js');
+
+    fs.writeFileSync(outsidePkg, JSON.stringify({ name: 'ext', version: '1.0.0', license: 'AGPL-3.0-only' }), 'utf8');
+    fs.writeFileSync(
+      outsideLock,
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: { 'node_modules/ext-agpl': { version: '1.0.0', license: 'AGPL-3.0-only' } },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(outsideYarn, 'ext-yarn@^1.0.0:\n  license: "AGPL-3.0-only"\n', 'utf8');
+    fs.writeFileSync(outsideCargoToml, '[package]\nname = "ext-crate"\nversion = "0.1.0"\nlicense = "AGPL-3.0-only"\n', 'utf8');
+    fs.writeFileSync(outsideCargoLock, '[[package]]\nname = "ext-lock-crate"\nversion = "0.1.0"\nlicense = "AGPL-3.0-only"\n', 'utf8');
+    fs.writeFileSync(outsidePyproj, '[project]\nname = "ext-py"\nlicense = "AGPL-3.0-only"\n', 'utf8');
+    fs.writeFileSync(outsidePoetry, '[[package]]\nname = "ext-poetry"\nversion = "0.1.0"\nlicense = "AGPL-3.0-only"\n', 'utf8');
+    fs.writeFileSync(outsideModelCard, '---\nlicense: NonCommercial\n---\n', 'utf8');
+    fs.writeFileSync(outsidePrivacy, '# Privacy Policy\nWe use PostHog for analytics.\n', 'utf8');
+    fs.writeFileSync(outsideSource, "const posthog = require('posthog-js');\nposthog.init('phc_ext');\n", 'utf8');
+
+    // 1. Symlinked manifests, lockfiles, model cards, policy docs, and source files are skipped/rejected
+    const symRepo = path.join(tmp, 'sym-repo');
+    fs.mkdirSync(path.join(symRepo, 'models', 'vision'), { recursive: true });
+    fs.mkdirSync(path.join(symRepo, 'src'), { recursive: true });
+    fs.symlinkSync(outsidePkg, path.join(symRepo, 'package.json'));
+    fs.symlinkSync(outsideLock, path.join(symRepo, 'package-lock.json'));
+    fs.symlinkSync(outsideYarn, path.join(symRepo, 'yarn.lock'));
+    fs.symlinkSync(outsideCargoToml, path.join(symRepo, 'Cargo.toml'));
+    fs.symlinkSync(outsideCargoLock, path.join(symRepo, 'Cargo.lock'));
+    fs.symlinkSync(outsidePyproj, path.join(symRepo, 'pyproject.toml'));
+    fs.symlinkSync(outsidePoetry, path.join(symRepo, 'poetry.lock'));
+    fs.symlinkSync(outsideModelCard, path.join(symRepo, 'models', 'vision', 'MODEL_CARD.md'));
+    fs.symlinkSync(outsideDir, path.join(symRepo, 'models', 'linked-dir'));
+    fs.symlinkSync(outsidePrivacy, path.join(symRepo, 'PRIVACY.md'));
+    fs.symlinkSync(outsideSource, path.join(symRepo, 'src', 'linked.js'));
+    // Real source file using posthog so we can verify symlinked PRIVACY.md was NOT read to disclose it
+    fs.writeFileSync(path.join(symRepo, 'src', 'real.js'), "const posthog = require('posthog-js');\n", 'utf8');
+
+    const symLic = scanner.scanLicenses(symRepo);
+    assert.equal(symLic.totalScanned, 0, 'symlinked manifests/lockfiles/model-cards must not be read');
+    assert.deepEqual(symLic.manifestsScanned, []);
+    assert.equal(symLic.gate, 'PASS');
+
+    const symPol = scanner.scanPolicyCodeParity(symRepo);
+    assert.deepEqual(symPol.policyDocsFound, [], 'symlinked PRIVACY.md must not be followed');
+    assert.equal(symPol.gate, 'FAIL', 'posthog must remain undisclosed when PRIVACY.md is a symlink');
+    assert.ok(symPol.undisclosedSignals.some((s) => s.id === 'posthog'));
+
+    const symReg = scanner.scanRegulatoryAndPlatform(symRepo);
+    assert.equal(symReg.findings.length, 0, 'symlinked source file with posthog.init must not be scanned');
+
+    // 2. Oversized manifest (>1 MiB), lockfile (>8 MiB), model card (>512 KiB), and policy doc (>1 MiB) are bounded
+    const bigRepo = path.join(tmp, 'big-repo');
+    fs.mkdirSync(path.join(bigRepo, 'models', 'llm'), { recursive: true });
+    fs.mkdirSync(path.join(bigRepo, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(bigRepo, 'package.json'),
+      JSON.stringify({ name: 'big', version: '1.0.0', license: 'AGPL-3.0-only', pad: 'x'.repeat(1024 * 1024 + 64) }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(bigRepo, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: { 'node_modules/big-agpl': { version: '1.0.0', license: 'AGPL-3.0-only' } },
+        pad: 'y'.repeat(scanner.MAX_LOCKFILE_BYTES + 64),
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(bigRepo, 'models', 'llm', 'MODEL_CARD.md'),
+      '---\nlicense: NonCommercial\n---\n' + 'z'.repeat(scanner.MAX_FILE_BYTES + 64),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(bigRepo, 'PRIVACY.md'),
+      '# Privacy Policy\nWe use PostHog.\n' + 'p'.repeat(1024 * 1024 + 64),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(bigRepo, 'src', 'app.js'), "const posthog = require('posthog-js');\n", 'utf8');
+
+    const bigLic = scanner.scanLicenses(bigRepo);
+    assert.equal(bigLic.totalScanned, 0, 'oversized manifests, lockfiles, and model cards must be bounded/skipped');
+    assert.deepEqual(bigLic.manifestsScanned, []);
+
+    const bigPol = scanner.scanPolicyCodeParity(bigRepo);
+    assert.deepEqual(bigPol.policyDocsFound, [], 'oversized PRIVACY.md (>1 MiB) must be bounded/skipped');
+    assert.equal(bigPol.gate, 'FAIL');
+
+    // 3. Non-object JSON in package.json and package-lock.json ([], null, primitives) handled safely without crashing
+    const nonObjRepo = path.join(tmp, 'non-obj-repo');
+    fs.mkdirSync(nonObjRepo, { recursive: true });
+    for (const badJson of ['[]', 'null', '"MIT"', '42']) {
+      fs.writeFileSync(path.join(nonObjRepo, 'package.json'), badJson, 'utf8');
+      fs.writeFileSync(path.join(nonObjRepo, 'package-lock.json'), badJson, 'utf8');
+      const rep = scanner.scanLicenses(nonObjRepo);
+      assert.equal(rep.totalScanned, 0, `non-object JSON (${badJson}) must produce 0 scanned entries`);
+      assert.deepEqual(rep.manifestsScanned, []);
+      assert.equal(rep.gate, 'PASS');
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

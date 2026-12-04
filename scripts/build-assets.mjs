@@ -1,18 +1,41 @@
 #!/usr/bin/env node
 // Pure Node.js (>=18) zero-dependency Dual Adaptive visual brand asset generator for RedLine
 // (Juris Jules — Julian <-> Julia). Harmonized with Crew Universe Didot C✦ / Crew✦ mark.
-// Uses only built-in node:fs, node:path, node:url, and node:zlib.
+// Uses only built-in node:path, node:url, node:zlib, and shared ../lib/fs-safe.js.
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { atomicWriteFileSafe } from '../lib/fs-safe.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
-const ASSETS_DIR = path.join(ROOT, 'assets');
-const ICONS_DIR = path.join(ASSETS_DIR, 'icons');
+
+export const FONT_SANS =
+  "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif";
+export const FONT_SERIF =
+  "Didot, 'Bodoni MT', Georgia, 'Times New Roman', 'Liberation Serif', 'DejaVu Serif', serif";
+export const FONT_MONO =
+  "'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace";
+
+export function escapeXml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function xmlComment(text) {
+  const raw = String(text);
+  if (raw.includes('--') || raw.trimEnd().endsWith('-')) {
+    throw new Error(`Invalid XML comment (cannot contain "--" or end with "-"): ${raw}`);
+  }
+  const sanitized = raw.replace(/&/g, 'and');
+  return `<!-- ${sanitized} -->`;
+}
 
 const THEMES = {
   light: {
@@ -520,70 +543,75 @@ function drawRedlineCrest(canvas, cx, cy, size, theme, persona = 'julian', style
 
 function svgLogo(themeKey) {
   const t = THEMES[themeKey];
+  const safeTheme = escapeXml(themeKey);
+  const titleText = escapeXml(`RedLine — Juris Jules (${t.name})`);
+  const fontSerif = escapeXml(FONT_SERIF);
+  const fontSans = escapeXml(FONT_SANS);
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-label="RedLine — Juris Jules (${t.name})">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-label="${titleText}">
+  <title>${titleText}</title>
   <defs>
-    <linearGradient id="rl-bg-${themeKey}" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="${t.bg}"/>
-      <stop offset="100%" stop-color="${t.bgPanel}"/>
+    <linearGradient id="rl-bg-${safeTheme}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="${escapeXml(t.bg)}"/>
+      <stop offset="100%" stop-color="${escapeXml(t.bgPanel)}"/>
     </linearGradient>
-    <linearGradient id="rl-brass-${themeKey}" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="${t.brassLight}"/>
-      <stop offset="100%" stop-color="${t.brass}"/>
+    <linearGradient id="rl-brass-${safeTheme}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="${escapeXml(t.brassLight)}"/>
+      <stop offset="100%" stop-color="${escapeXml(t.brass)}"/>
     </linearGradient>
   </defs>
-  <rect x="6" y="6" width="748" height="208" rx="18" fill="url(#rl-bg-${themeKey})" stroke="${t.border}" stroke-width="2"/>
-  <!-- Legal pad subtle horizontal ledger rules -->
-  <g stroke="${t.rule}" stroke-width="1" opacity="0.85">
+  <rect x="6" y="6" width="748" height="208" rx="18" fill="url(#rl-bg-${safeTheme})" stroke="${escapeXml(t.border)}" stroke-width="2"/>
+  ${xmlComment('Legal pad subtle horizontal ledger rules')}
+  <g stroke="${escapeXml(t.rule)}" stroke-width="1" opacity="0.85">
     <line x1="26" y1="54" x2="734" y2="54"/>
     <line x1="26" y1="90" x2="734" y2="90"/>
     <line x1="26" y1="126" x2="734" y2="126"/>
     <line x1="26" y1="162" x2="734" y2="162"/>
     <line x1="26" y1="194" x2="734" y2="194"/>
   </g>
-  <!-- Double vertical crimson legal-pad margin rule -->
-  <line x1="204" y1="20" x2="204" y2="200" stroke="${t.margin}" stroke-width="1.5" opacity="0.55"/>
-  <line x1="210" y1="20" x2="210" y2="200" stroke="${t.margin}" stroke-width="1" opacity="0.38"/>
+  ${xmlComment('Double vertical crimson legal-pad margin rule')}
+  <line x1="204" y1="20" x2="204" y2="200" stroke="${escapeXml(t.margin)}" stroke-width="1.5" opacity="0.55"/>
+  <line x1="210" y1="20" x2="210" y2="200" stroke="${escapeXml(t.margin)}" stroke-width="1" opacity="0.38"/>
 
-  <!-- Left Legal Crest Medallion -->
+  ${xmlComment('Left Legal Crest Medallion')}
   <g transform="translate(106, 110)">
-    <rect x="-70" y="-70" width="140" height="140" rx="22" fill="${t.paperHi}" stroke="${t.crimson}" stroke-width="3"/>
-    <rect x="-61" y="-61" width="122" height="122" rx="16" fill="none" stroke="${t.brass}" stroke-width="1.4" opacity="0.8"/>
-    <!-- Crew ✦ spark crown -->
-    <path d="M0,-51 L4,-38 L17,-34 L4,-30 L0,-17 L-4,-30 L-17,-34 L-4,-38 Z" fill="${t.crimson}"/>
-    <circle cx="0" cy="-34" r="2.8" fill="${t.brassLight}"/>
-    <!-- Balanced compliance scales -->
-    <line x1="0" y1="-16" x2="0" y2="30" stroke="${t.ink}" stroke-width="4" stroke-linecap="round"/>
-    <line x1="-22" y1="30" x2="22" y2="30" stroke="${t.ink}" stroke-width="4" stroke-linecap="round"/>
-    <line x1="-38" y1="-8" x2="38" y2="-8" stroke="url(#rl-brass-${themeKey})" stroke-width="3.6" stroke-linecap="round"/>
-    <path d="M-38,-8 L-48,14 L-28,14 Z" fill="none" stroke="${t.muted}" stroke-width="2" stroke-linejoin="round"/>
-    <line x1="-51" y1="14" x2="-25" y2="14" stroke="${t.ink}" stroke-width="3.5" stroke-linecap="round"/>
-    <path d="M38,-8 L28,14 L48,14 Z" fill="none" stroke="${t.muted}" stroke-width="2" stroke-linejoin="round"/>
-    <line x1="25" y1="14" x2="51" y2="14" stroke="${t.ink}" stroke-width="3.5" stroke-linecap="round"/>
-    <!-- Crimson redline double markup rule -->
-    <line x1="-42" y1="43" x2="42" y2="43" stroke="${t.crimson}" stroke-width="4.5" stroke-linecap="round"/>
-    <line x1="-30" y1="51" x2="30" y2="51" stroke="${t.crimson}" stroke-width="2" stroke-linecap="round" opacity="0.75"/>
+    <rect x="-70" y="-70" width="140" height="140" rx="22" fill="${escapeXml(t.paperHi)}" stroke="${escapeXml(t.crimson)}" stroke-width="3"/>
+    <rect x="-61" y="-61" width="122" height="122" rx="16" fill="none" stroke="${escapeXml(t.brass)}" stroke-width="1.4" opacity="0.8"/>
+    ${xmlComment('Crew ✦ spark crown')}
+    <path d="M0,-51 L4,-38 L17,-34 L4,-30 L0,-17 L-4,-30 L-17,-34 L-4,-38 Z" fill="${escapeXml(t.crimson)}"/>
+    <circle cx="0" cy="-34" r="2.8" fill="${escapeXml(t.brassLight)}"/>
+    ${xmlComment('Balanced compliance scales')}
+    <line x1="0" y1="-16" x2="0" y2="30" stroke="${escapeXml(t.ink)}" stroke-width="4" stroke-linecap="round"/>
+    <line x1="-22" y1="30" x2="22" y2="30" stroke="${escapeXml(t.ink)}" stroke-width="4" stroke-linecap="round"/>
+    <line x1="-38" y1="-8" x2="38" y2="-8" stroke="url(#rl-brass-${safeTheme})" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M-38,-8 L-48,14 L-28,14 Z" fill="none" stroke="${escapeXml(t.muted)}" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="-51" y1="14" x2="-25" y2="14" stroke="${escapeXml(t.ink)}" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M38,-8 L28,14 L48,14 Z" fill="none" stroke="${escapeXml(t.muted)}" stroke-width="2" stroke-linejoin="round"/>
+    <line x1="25" y1="14" x2="51" y2="14" stroke="${escapeXml(t.ink)}" stroke-width="3.5" stroke-linecap="round"/>
+    ${xmlComment('Crimson redline double markup rule')}
+    <line x1="-42" y1="43" x2="42" y2="43" stroke="${escapeXml(t.crimson)}" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="-30" y1="51" x2="30" y2="51" stroke="${escapeXml(t.crimson)}" stroke-width="2" stroke-linecap="round" opacity="0.75"/>
   </g>
 
-  <!-- Crew Universe Didot C✦ Eyebrow -->
-  <text x="234" y="50" font-family="Didot, 'Bodoni MT', Georgia, 'Times New Roman', serif" font-size="15" font-weight="700" letter-spacing="2.8" fill="${t.brass}">CREW✦ SHIP &amp; RUN · C✦ UNIVERSE</text>
+  ${xmlComment('Crew Universe Didot C✦ Eyebrow')}
+  <text x="234" y="50" font-family="${fontSerif}" font-size="15" font-weight="700" letter-spacing="2.8" fill="${escapeXml(t.brass)}">${escapeXml('CREW✦ SHIP & RUN · C✦ UNIVERSE')}</text>
 
-  <!-- Primary Didot Wordmark -->
-  <text x="232" y="114" font-family="Didot, 'Bodoni MT', Georgia, 'Times New Roman', serif" font-size="66" font-weight="700" letter-spacing="1.2" fill="${t.ink}">Red<tspan fill="${t.crimson}">Line</tspan></text>
-  <!-- Editorial redline double-underline beneath wordmark -->
-  <line x1="234" y1="126" x2="508" y2="126" stroke="${t.crimson}" stroke-width="3.5" stroke-linecap="round"/>
-  <line x1="234" y1="133" x2="458" y2="133" stroke="${t.brass}" stroke-width="1.5" stroke-linecap="round" opacity="0.85"/>
+  ${xmlComment('Primary Didot Wordmark')}
+  <text x="232" y="114" font-family="${fontSerif}" font-size="66" font-weight="700" letter-spacing="1.2" fill="${escapeXml(t.ink)}">Red<tspan fill="${escapeXml(t.crimson)}">Line</tspan></text>
+  ${xmlComment('Editorial redline double-underline beneath wordmark')}
+  <line x1="234" y1="126" x2="508" y2="126" stroke="${escapeXml(t.crimson)}" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="234" y1="133" x2="458" y2="133" stroke="${escapeXml(t.brass)}" stroke-width="1.5" stroke-linecap="round" opacity="0.85"/>
 
-  <!-- Section mark § seal accent on right -->
+  ${xmlComment('Section mark § seal accent on right')}
   <g transform="translate(672, 92)">
-    <circle cx="0" cy="0" r="36" fill="${t.crimsonSoft}" stroke="${t.crimson}" stroke-width="2"/>
-    <circle cx="0" cy="0" r="29" fill="none" stroke="${t.brass}" stroke-width="1.2" stroke-dasharray="3 3"/>
-    <text x="0" y="12" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="36" font-weight="700" fill="${t.crimson}">§</text>
+    <circle cx="0" cy="0" r="36" fill="${escapeXml(t.crimsonSoft)}" stroke="${escapeXml(t.crimson)}" stroke-width="2"/>
+    <circle cx="0" cy="0" r="29" fill="none" stroke="${escapeXml(t.brass)}" stroke-width="1.2" stroke-dasharray="3 3"/>
+    <text x="0" y="12" text-anchor="middle" font-family="${fontSerif}" font-size="36" font-weight="700" fill="${escapeXml(t.crimson)}">§</text>
   </g>
 
-  <!-- Alter-Ego & 3 Gates Subtitle -->
-  <text x="234" y="160" font-family="Georgia, 'Times New Roman', serif" font-size="18" font-weight="600" letter-spacing="1.1" fill="${t.ink}">JURIS JULES · JULIAN ↔ JULIA</text>
-  <text x="234" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="1.4" fill="${t.muted}">POLICY-MATCHES-CODE · LICENSE-CLEAN · REGULATORY-READY</text>
+  ${xmlComment('Alter-Ego & 3 Gates Subtitle')}
+  <text x="234" y="160" font-family="${fontSerif}" font-size="18" font-weight="600" letter-spacing="1.1" fill="${escapeXml(t.ink)}">${escapeXml('JURIS JULES · JULIAN ↔ JULIA')}</text>
+  <text x="234" y="186" font-family="${fontSans}" font-size="13" font-weight="600" letter-spacing="1.4" fill="${escapeXml(t.muted)}">${escapeXml('POLICY-MATCHES-CODE · LICENSE-CLEAN · REGULATORY-READY')}</text>
 </svg>
 `;
 }
@@ -595,42 +623,46 @@ function svgEmblem(themeKey, persona) {
   const altAccent = isJulia ? t.crimson : t.brass;
   const label = isJulia ? 'JULIA' : 'JULIAN';
   const radius = isJulia ? 52 : 38;
+  const titleText = escapeXml(`RedLine ${label} Emblem (${t.name})`);
+  const fontSerif = escapeXml(FONT_SERIF);
+  const fontSans = escapeXml(FONT_SANS);
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RedLine ${label} Emblem (${t.name})">
-  <rect x="10" y="10" width="236" height="236" rx="${radius}" fill="${t.bg}" stroke="${accent}" stroke-width="6"/>
-  <rect x="22" y="22" width="212" height="212" rx="${radius - 10}" fill="${t.bgPanel}" stroke="${t.border}" stroke-width="2"/>
-  <g stroke="${t.rule}" stroke-width="1.2" opacity="0.85">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="${titleText}">
+  <title>${titleText}</title>
+  <rect x="10" y="10" width="236" height="236" rx="${radius}" fill="${escapeXml(t.bg)}" stroke="${escapeXml(accent)}" stroke-width="6"/>
+  <rect x="22" y="22" width="212" height="212" rx="${radius - 10}" fill="${escapeXml(t.bgPanel)}" stroke="${escapeXml(t.border)}" stroke-width="2"/>
+  <g stroke="${escapeXml(t.rule)}" stroke-width="1.2" opacity="0.85">
     <line x1="38" y1="68" x2="218" y2="68"/>
     <line x1="38" y1="104" x2="218" y2="104"/>
     <line x1="38" y1="140" x2="218" y2="140"/>
     <line x1="38" y1="176" x2="218" y2="176"/>
   </g>
-  <line x1="56" y1="34" x2="56" y2="222" stroke="${t.margin}" stroke-width="1.6" opacity="0.5"/>
-  <line x1="62" y1="34" x2="62" y2="222" stroke="${t.margin}" stroke-width="1" opacity="0.35"/>
+  <line x1="56" y1="34" x2="56" y2="222" stroke="${escapeXml(t.margin)}" stroke-width="1.6" opacity="0.5"/>
+  <line x1="62" y1="34" x2="62" y2="222" stroke="${escapeXml(t.margin)}" stroke-width="1" opacity="0.35"/>
 
-  <!-- Crew ✦ Spark Crown -->
-  <path d="M128,36 L134,52 L150,58 L134,64 L128,80 L122,64 L106,58 L122,52 Z" fill="${t.crimson}"/>
-  <circle cx="128" cy="58" r="3.8" fill="${t.brassLight}"/>
+  ${xmlComment('Crew ✦ Spark Crown')}
+  <path d="M128,36 L134,52 L150,58 L134,64 L128,80 L122,64 L106,58 L122,52 Z" fill="${escapeXml(t.crimson)}"/>
+  <circle cx="128" cy="58" r="3.8" fill="${escapeXml(t.brassLight)}"/>
 
-  <!-- Scales + Monogram -->
+  ${xmlComment('Scales + Monogram')}
   <g transform="translate(128, 128)">
-    <line x1="0" y1="-34" x2="0" y2="28" stroke="${t.ink}" stroke-width="5.5" stroke-linecap="round"/>
-    <line x1="-30" y1="28" x2="30" y2="28" stroke="${t.ink}" stroke-width="5.5" stroke-linecap="round"/>
-    <line x1="-54" y1="-22" x2="54" y2="-22" stroke="${altAccent}" stroke-width="5" stroke-linecap="round"/>
-    <path d="M-54,-22 L-68,6 L-40,6 Z" fill="none" stroke="${t.muted}" stroke-width="2.6" stroke-linejoin="round"/>
-    <line x1="-72" y1="6" x2="-36" y2="6" stroke="${t.ink}" stroke-width="4.5" stroke-linecap="round"/>
-    <path d="M54,-22 L40,6 L68,6 Z" fill="none" stroke="${t.muted}" stroke-width="2.6" stroke-linejoin="round"/>
-    <line x1="36" y1="6" x2="72" y2="6" stroke="${t.ink}" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="0" y1="-34" x2="0" y2="28" stroke="${escapeXml(t.ink)}" stroke-width="5.5" stroke-linecap="round"/>
+    <line x1="-30" y1="28" x2="30" y2="28" stroke="${escapeXml(t.ink)}" stroke-width="5.5" stroke-linecap="round"/>
+    <line x1="-54" y1="-22" x2="54" y2="-22" stroke="${escapeXml(altAccent)}" stroke-width="5" stroke-linecap="round"/>
+    <path d="M-54,-22 L-68,6 L-40,6 Z" fill="none" stroke="${escapeXml(t.muted)}" stroke-width="2.6" stroke-linejoin="round"/>
+    <line x1="-72" y1="6" x2="-36" y2="6" stroke="${escapeXml(t.ink)}" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M54,-22 L40,6 L68,6 Z" fill="none" stroke="${escapeXml(t.muted)}" stroke-width="2.6" stroke-linejoin="round"/>
+    <line x1="36" y1="6" x2="72" y2="6" stroke="${escapeXml(t.ink)}" stroke-width="4.5" stroke-linecap="round"/>
     ${
       isJulia
-        ? `<polyline points="-22,6 -4,24 34,-18" fill="none" stroke="${t.crimson}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>`
-        : `<line x1="-26" y1="-10" x2="26" y2="18" stroke="${t.crimson}" stroke-width="5" stroke-linecap="round"/>`
+        ? `<polyline points="-22,6 -4,24 34,-18" fill="none" stroke="${escapeXml(t.crimson)}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>`
+        : `<line x1="-26" y1="-10" x2="26" y2="18" stroke="${escapeXml(t.crimson)}" stroke-width="5" stroke-linecap="round"/>`
     }
-    <line x1="-56" y1="42" x2="56" y2="42" stroke="${t.crimson}" stroke-width="5.5" stroke-linecap="round"/>
+    <line x1="-56" y1="42" x2="56" y2="42" stroke="${escapeXml(t.crimson)}" stroke-width="5.5" stroke-linecap="round"/>
   </g>
 
-  <text x="128" y="206" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="22" font-weight="700" letter-spacing="3" fill="${t.ink}">${label}</text>
-  <text x="128" y="224" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2" fill="${t.brass}">JURIS JULES · C✦</text>
+  <text x="128" y="206" text-anchor="middle" font-family="${fontSerif}" font-size="22" font-weight="700" letter-spacing="3" fill="${escapeXml(t.ink)}">${escapeXml(label)}</text>
+  <text x="128" y="224" text-anchor="middle" font-family="${fontSans}" font-size="10.5" font-weight="700" letter-spacing="2" fill="${escapeXml(t.brass)}">${escapeXml('JURIS JULES · C✦')}</text>
 </svg>
 `;
 }
@@ -640,22 +672,26 @@ function svgBadge(themeKey, persona) {
   const isJulia = persona === 'julia';
   const personaTag = isJulia ? 'JULIA' : 'JULIAN';
   const accent = isJulia ? t.brass : t.crimson;
+  const titleText = escapeXml(`RedLine ${personaTag} Badge (${t.name})`);
+  const fontSerif = escapeXml(FONT_SERIF);
+  const fontSans = escapeXml(FONT_SANS);
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 96" width="360" height="96" role="img" aria-label="RedLine ${personaTag} Badge (${t.name})">
-  <rect x="4" y="4" width="352" height="88" rx="16" fill="${t.bg}" stroke="${accent}" stroke-width="3"/>
-  <rect x="10" y="10" width="340" height="76" rx="12" fill="${t.bgPanel}" stroke="${t.border}" stroke-width="1.2"/>
-  <line x1="94" y1="16" x2="94" y2="80" stroke="${t.margin}" stroke-width="1.5" opacity="0.5"/>
-  <line x1="99" y1="16" x2="99" y2="80" stroke="${t.margin}" stroke-width="1" opacity="0.35"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 96" width="360" height="96" role="img" aria-label="${titleText}">
+  <title>${titleText}</title>
+  <rect x="4" y="4" width="352" height="88" rx="16" fill="${escapeXml(t.bg)}" stroke="${escapeXml(accent)}" stroke-width="3"/>
+  <rect x="10" y="10" width="340" height="76" rx="12" fill="${escapeXml(t.bgPanel)}" stroke="${escapeXml(t.border)}" stroke-width="1.2"/>
+  <line x1="94" y1="16" x2="94" y2="80" stroke="${escapeXml(t.margin)}" stroke-width="1.5" opacity="0.5"/>
+  <line x1="99" y1="16" x2="99" y2="80" stroke="${escapeXml(t.margin)}" stroke-width="1" opacity="0.35"/>
 
   <g transform="translate(50, 48)">
-    <circle cx="0" cy="0" r="30" fill="${t.crimsonDeep}" stroke="${t.brassLight}" stroke-width="2.4"/>
-    <path d="M0,-22 L3.5,-12 L13.5,-8.5 L3.5,-5 L0,5 L-3.5,-5 L-13.5,-8.5 L-3.5,-12 Z" fill="${t.brassLight}"/>
-    <text x="0" y="19" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="22" font-weight="700" fill="#FDFBF3">§</text>
+    <circle cx="0" cy="0" r="30" fill="${escapeXml(t.crimsonDeep)}" stroke="${escapeXml(t.brassLight)}" stroke-width="2.4"/>
+    <path d="M0,-22 L3.5,-12 L13.5,-8.5 L3.5,-5 L0,5 L-3.5,-5 L-13.5,-8.5 L-3.5,-12 Z" fill="${escapeXml(t.brassLight)}"/>
+    <text x="0" y="19" text-anchor="middle" font-family="${fontSerif}" font-size="22" font-weight="700" fill="#FDFBF3">§</text>
   </g>
 
-  <text x="114" y="41" font-family="Didot, Georgia, serif" font-size="27" font-weight="700" fill="${t.ink}">Red<tspan fill="${t.crimson}">Line</tspan> <tspan font-size="14" fill="${t.brass}">· ${personaTag}</tspan></text>
-  <line x1="114" y1="49" x2="328" y2="49" stroke="${t.crimson}" stroke-width="2" stroke-linecap="round"/>
-  <text x="114" y="69" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2" fill="${t.muted}">PRE-FLIGHT · C✦ SHIP &amp; RUN</text>
+  <text x="114" y="41" font-family="${fontSerif}" font-size="27" font-weight="700" fill="${escapeXml(t.ink)}">Red<tspan fill="${escapeXml(t.crimson)}">Line</tspan> <tspan font-size="14" fill="${escapeXml(t.brass)}">${escapeXml(`· ${personaTag}`)}</tspan></text>
+  <line x1="114" y1="49" x2="328" y2="49" stroke="${escapeXml(t.crimson)}" stroke-width="2" stroke-linecap="round"/>
+  <text x="114" y="69" font-family="${fontSans}" font-size="11" font-weight="700" letter-spacing="1.2" fill="${escapeXml(t.muted)}">${escapeXml('PRE-FLIGHT · C✦ SHIP & RUN')}</text>
 </svg>
 `;
 }
@@ -664,6 +700,9 @@ function svgSeal(themeKey, persona) {
   const t = THEMES[themeKey];
   const isJulia = persona === 'julia';
   const personaTag = isJulia ? 'JULIA' : 'JULIAN';
+  const titleText = escapeXml(`RedLine ${personaTag} Seal (${t.name})`);
+  const fontSerif = escapeXml(FONT_SERIF);
+  const fontSans = escapeXml(FONT_SANS);
   const teeth = 24;
   const pts = [];
   for (let i = 0; i < teeth * 2; i++) {
@@ -672,34 +711,35 @@ function svgSeal(themeKey, persona) {
     pts.push(`${(128 + Math.cos(ang) * rad).toFixed(1)},${(128 + Math.sin(ang) * rad).toFixed(1)}`);
   }
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RedLine ${personaTag} Seal (${t.name})">
-  <polygon points="${pts.join(' ')}" fill="${t.brass}" stroke="${t.crimsonDeep}" stroke-width="2.5"/>
-  <circle cx="128" cy="128" r="98" fill="${t.crimsonDeep}" stroke="${t.brassLight}" stroke-width="3"/>
-  <circle cx="128" cy="128" r="84" fill="${t.bg}" stroke="${t.brass}" stroke-width="2" stroke-dasharray="4 3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="${titleText}">
+  <title>${titleText}</title>
+  <polygon points="${pts.join(' ')}" fill="${escapeXml(t.brass)}" stroke="${escapeXml(t.crimsonDeep)}" stroke-width="2.5"/>
+  <circle cx="128" cy="128" r="98" fill="${escapeXml(t.crimsonDeep)}" stroke="${escapeXml(t.brassLight)}" stroke-width="3"/>
+  <circle cx="128" cy="128" r="84" fill="${escapeXml(t.bg)}" stroke="${escapeXml(t.brass)}" stroke-width="2" stroke-dasharray="4 3"/>
 
-  <!-- Crew ✦ Spark at 12 o'clock -->
-  <path d="M128,46 L133,59 L146,64 L133,69 L128,82 L123,69 L110,64 L123,59 Z" fill="${t.crimson}"/>
-  <circle cx="128" cy="64" r="3" fill="${t.brassLight}"/>
+  ${xmlComment("Crew ✦ Spark at 12 o'clock")}
+  <path d="M128,46 L133,59 L146,64 L133,69 L128,82 L123,69 L110,64 L123,59 Z" fill="${escapeXml(t.crimson)}"/>
+  <circle cx="128" cy="64" r="3" fill="${escapeXml(t.brassLight)}"/>
 
-  <!-- Center Scales & Section Mark -->
+  ${xmlComment('Center Scales & Section Mark')}
   <g transform="translate(128, 128)">
-    <line x1="0" y1="-26" x2="0" y2="22" stroke="${t.ink}" stroke-width="4.5" stroke-linecap="round"/>
-    <line x1="-24" y1="22" x2="24" y2="22" stroke="${t.ink}" stroke-width="4.5" stroke-linecap="round"/>
-    <line x1="-44" y1="-16" x2="44" y2="-16" stroke="${t.brass}" stroke-width="4.2" stroke-linecap="round"/>
-    <path d="M-44,-16 L-55,6 L-33,6 Z" fill="none" stroke="${t.muted}" stroke-width="2.2"/>
-    <line x1="-58" y1="6" x2="-30" y2="6" stroke="${t.ink}" stroke-width="3.8" stroke-linecap="round"/>
-    <path d="M44,-16 L33,6 L55,6 Z" fill="none" stroke="${t.muted}" stroke-width="2.2"/>
-    <line x1="30" y1="6" x2="58" y2="6" stroke="${t.ink}" stroke-width="3.8" stroke-linecap="round"/>
+    <line x1="0" y1="-26" x2="0" y2="22" stroke="${escapeXml(t.ink)}" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="-24" y1="22" x2="24" y2="22" stroke="${escapeXml(t.ink)}" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="-44" y1="-16" x2="44" y2="-16" stroke="${escapeXml(t.brass)}" stroke-width="4.2" stroke-linecap="round"/>
+    <path d="M-44,-16 L-55,6 L-33,6 Z" fill="none" stroke="${escapeXml(t.muted)}" stroke-width="2.2"/>
+    <line x1="-58" y1="6" x2="-30" y2="6" stroke="${escapeXml(t.ink)}" stroke-width="3.8" stroke-linecap="round"/>
+    <path d="M44,-16 L33,6 L55,6 Z" fill="none" stroke="${escapeXml(t.muted)}" stroke-width="2.2"/>
+    <line x1="30" y1="6" x2="58" y2="6" stroke="${escapeXml(t.ink)}" stroke-width="3.8" stroke-linecap="round"/>
     ${
       isJulia
-        ? `<polyline points="-18,2 -2,18 28,-14" fill="none" stroke="${t.crimson}" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>`
-        : `<line x1="-24" y1="-6" x2="24" y2="14" stroke="${t.crimson}" stroke-width="4.5" stroke-linecap="round"/>`
+        ? `<polyline points="-18,2 -2,18 28,-14" fill="none" stroke="${escapeXml(t.crimson)}" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>`
+        : `<line x1="-24" y1="-6" x2="24" y2="14" stroke="${escapeXml(t.crimson)}" stroke-width="4.5" stroke-linecap="round"/>`
     }
-    <line x1="-44" y1="34" x2="44" y2="34" stroke="${t.crimson}" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="-44" y1="34" x2="44" y2="34" stroke="${escapeXml(t.crimson)}" stroke-width="4.5" stroke-linecap="round"/>
   </g>
 
-  <text x="128" y="184" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="16" font-weight="700" letter-spacing="2.4" fill="${t.ink}">REDLINE · ${personaTag}</text>
-  <text x="128" y="201" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.6" fill="${t.brass}">PRE-FLIGHT · C✦</text>
+  <text x="128" y="184" text-anchor="middle" font-family="${fontSerif}" font-size="16" font-weight="700" letter-spacing="2.4" fill="${escapeXml(t.ink)}">${escapeXml(`REDLINE · ${personaTag}`)}</text>
+  <text x="128" y="201" text-anchor="middle" font-family="${fontSans}" font-size="9.5" font-weight="700" letter-spacing="1.6" fill="${escapeXml(t.brass)}">${escapeXml('PRE-FLIGHT · C✦')}</text>
 </svg>
 `;
 }
@@ -783,58 +823,73 @@ function renderAppIconPng(size) {
 }
 
 function writeAsset(filePath, content) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content);
+  atomicWriteFileSafe(filePath, content, {
+    mode: 0o644,
+    label: path.relative(ROOT, filePath) || filePath,
+  });
+}
+
+export function buildAllSvgs() {
+  const generated = [];
+  const emit = (relPath, content) => {
+    const full = path.join(ROOT, relPath);
+    writeAsset(full, content);
+    generated.push(relPath);
+  };
+
+  // Logos (Light & Dark)
+  emit('assets/logo.svg', svgLogo('light'));
+  emit('assets/logo-dark.svg', svgLogo('dark'));
+
+  // Alter-Ego Emblems (Julian & Julia, Light & Dark)
+  emit('assets/julian.svg', svgEmblem('light', 'julian'));
+  emit('assets/julian-dark.svg', svgEmblem('dark', 'julian'));
+  emit('assets/julia.svg', svgEmblem('light', 'julia'));
+  emit('assets/julia-dark.svg', svgEmblem('dark', 'julia'));
+
+  // Badges (Julian & Julia, Light & Dark)
+  emit('assets/badge.svg', svgBadge('light', 'julian'));
+  emit('assets/badge-dark.svg', svgBadge('dark', 'julian'));
+  emit('assets/badge-julia.svg', svgBadge('light', 'julia'));
+  emit('assets/badge-julia-dark.svg', svgBadge('dark', 'julia'));
+
+  // Seals (Julian & Julia, Light & Dark)
+  emit('assets/seal.svg', svgSeal('light', 'julian'));
+  emit('assets/seal-dark.svg', svgSeal('dark', 'julian'));
+  emit('assets/seal-julia.svg', svgSeal('light', 'julia'));
+  emit('assets/seal-julia-dark.svg', svgSeal('dark', 'julia'));
+
+  return generated;
 }
 
 export function buildAllAssets() {
-  fs.mkdirSync(ASSETS_DIR, { recursive: true });
-  fs.mkdirSync(ICONS_DIR, { recursive: true });
-
-  const generated = [];
+  const generated = [...buildAllSvgs()];
   const emit = (relPath, bufOrStr) => {
     const full = path.join(ROOT, relPath);
     writeAsset(full, bufOrStr);
     generated.push(relPath);
   };
 
-  // Logos (Light & Dark)
-  emit('assets/logo.svg', svgLogo('light'));
+  // Raster Logos (Light & Dark)
   emit('assets/logo.png', renderLogoPng('light'));
-  emit('assets/logo-dark.svg', svgLogo('dark'));
   emit('assets/logo-dark.png', renderLogoPng('dark'));
 
-  // Alter-Ego Emblems (Julian & Julia, Light & Dark)
-  emit('assets/julian.svg', svgEmblem('light', 'julian'));
+  // Raster Alter-Ego Emblems (Julian & Julia, Light & Dark)
   emit('assets/julian.png', renderEmblemPng('light', 'julian', 256));
-  emit('assets/julian-dark.svg', svgEmblem('dark', 'julian'));
   emit('assets/julian-dark.png', renderEmblemPng('dark', 'julian', 256));
-
-  emit('assets/julia.svg', svgEmblem('light', 'julia'));
   emit('assets/julia.png', renderEmblemPng('light', 'julia', 256));
-  emit('assets/julia-dark.svg', svgEmblem('dark', 'julia'));
   emit('assets/julia-dark.png', renderEmblemPng('dark', 'julia', 256));
 
-  // Badges (Julian & Julia, Light & Dark)
-  emit('assets/badge.svg', svgBadge('light', 'julian'));
+  // Raster Badges (Julian & Julia, Light & Dark)
   emit('assets/badge.png', renderBadgePng('light', 'julian'));
-  emit('assets/badge-dark.svg', svgBadge('dark', 'julian'));
   emit('assets/badge-dark.png', renderBadgePng('dark', 'julian'));
-
-  emit('assets/badge-julia.svg', svgBadge('light', 'julia'));
   emit('assets/badge-julia.png', renderBadgePng('light', 'julia'));
-  emit('assets/badge-julia-dark.svg', svgBadge('dark', 'julia'));
   emit('assets/badge-julia-dark.png', renderBadgePng('dark', 'julia'));
 
-  // Seals (Julian & Julia, Light & Dark)
-  emit('assets/seal.svg', svgSeal('light', 'julian'));
+  // Raster Seals (Julian & Julia, Light & Dark)
   emit('assets/seal.png', renderSealPng('light', 'julian', 256));
-  emit('assets/seal-dark.svg', svgSeal('dark', 'julian'));
   emit('assets/seal-dark.png', renderSealPng('dark', 'julian', 256));
-
-  emit('assets/seal-julia.svg', svgSeal('light', 'julia'));
   emit('assets/seal-julia.png', renderSealPng('light', 'julia', 256));
-  emit('assets/seal-julia-dark.svg', svgSeal('dark', 'julia'));
   emit('assets/seal-julia-dark.png', renderSealPng('dark', 'julia', 256));
 
   // Icons + Multi-Res ICO + macOS ICNS
@@ -881,6 +936,16 @@ export function buildAllAssets() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const files = buildAllAssets();
-  process.stdout.write(`Generated ${files.length} RedLine Dual Adaptive visual assets.\n`);
+  const args = process.argv.slice(2);
+  const svgOnly = args.includes('--svg-only');
+  const unknownArgs = args.filter((a) => a !== '--svg-only');
+  if (unknownArgs.length > 0) {
+    process.stderr.write(
+      `Unknown argument(s): ${unknownArgs.join(', ')}\nUsage: node scripts/build-assets.mjs [--svg-only]\n`
+    );
+    process.exit(2);
+  }
+  const files = svgOnly ? buildAllSvgs() : buildAllAssets();
+  const kind = svgOnly ? 'SVG brand assets' : 'Dual Adaptive visual assets';
+  process.stdout.write(`Generated ${files.length} RedLine ${kind}.\n`);
 }

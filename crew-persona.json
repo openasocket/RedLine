@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "redline",
   "handle": "RedLine",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "kind": "universal",
   "squad": "ops",
   "pipelinePriority": 110,
@@ -35,5 +35,11 @@
   ],
   "memoryNamespace": "memory/agents/redline",
   "enclaveAware": true,
-  "installerScript": "scripts/install-all.js"
+  "installerScript": "scripts/install-all.js",
+  "installerTargets": {
+    "schemaVersion": 1,
+    "flag": "--harness",
+    "format": "csv",
+    "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  }
 }

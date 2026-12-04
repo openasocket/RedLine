@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/theme-Legal%20Pad%20Light%20%2F%20Chambers%20Dark%20(Didot%20C%E2%9C%A6)-78350f?style=flat-square&labelColor=1c1917" alt="Dual Adaptive Theme">
   <img src="https://img.shields.io/badge/store-.redline.json%20%2B%203--Tier%20Memory-1e3a8a?style=flat-square&labelColor=1c1917" alt=".redline.json + 3-Tier Memory">
   <img src="https://img.shields.io/badge/automation-Crew%20Spark%20%E2%9C%A6%20(.crew%2Fsparks.yaml)-0f766e?style=flat-square&labelColor=1c1917" alt="Crew Spark Automation">
-  <img src="https://img.shields.io/badge/harnesses-8%20AI%20Coding%20Agents-334155?style=flat-square&labelColor=1c1917" alt="8 AI Coding Agent Harnesses">
+  <img src="https://img.shields.io/badge/harnesses-9%20AI%20Coding%20Agents-334155?style=flat-square&labelColor=1c1917" alt="9 AI Coding Agent Harnesses">
 </p>
 
 <p align="center">
@@ -140,13 +140,17 @@ Configure continuous pre-flight sweeps in **`.crew/sparks.yaml`** via `crew spar
 
 ---
 
-## 8-Harness Installation
+## 9-Harness Installation
 
-`RedLine` installs across all **8 AI coding harnesses** via a single hermetic, zero-dependency installer or harness-native CLI:
+`RedLine` installs across all **9 AI coding harnesses** (Claude Code, OpenAI Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi / Oh My Pi, OpenCode / Kilo Code, and Cursor) via a single hermetic, zero-dependency installer or harness-native CLI. See [`INSTALL.md`](INSTALL.md) for all CLI flags, harness paths, Antigravity quota modes, and Crew Registry details.
 
 ```bash
-# Universal 1-command cross-platform installer (auto-discovers all 8 harnesses; supports --dry-run, --json, --no-pull)
+# Universal 1-command cross-platform installer (auto-discovers all 9 harnesses; supports --dry-run, --check, --json, --harness, --pull / --no-pull)
 node scripts/install-all.js
+
+# Target specific harness(es) only (e.g., Cursor or Claude + Codex)
+node scripts/install-all.js --harness cursor
+node scripts/install-all.js --harness claude,codex
 
 # Harness-native commands (Claude Code, OpenAI Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI)
 claude plugin marketplace add openasocket/RedLine && claude plugin install redline@redline
@@ -158,7 +162,7 @@ gemini extensions install https://github.com/openasocket/RedLine
 
 # Pi / Oh My Pi (`pi-extension/{package.json,index.js}`) & OpenCode / Kilo Code (`.opencode/plugins/redline.mjs`)
 pi install .
-cp .opencode/plugins/redline.mjs ~/.config/opencode/plugins/redline.mjs
+cp .opencode/plugins/redline.mjs "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/redline.mjs"
 ```
 
 ---
@@ -167,6 +171,9 @@ cp .opencode/plugins/redline.mjs ~/.config/opencode/plugins/redline.mjs
 
 `RedLine` works cleanly standalone or inside the **13-Persona Crew Universe** following the exact canonical pipeline order (`HeadHoncho → RainMaker → PropellerHead → NeckBeard → Hipster → EdgeLord → InfraSmith → StoryTeller → CloutChaser → UserChamp → RedLine → MeasureUp → DealMaker`). See [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md) for wire envelopes (`[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), single-owner stores, unified `$CREW_CONFIG_DIR` 3-Tier Memory, and **Crew Spark (`✦`)** integration.
 
-## Build Roadmap (Auto Run Playbook)
+## Documentation & Verification
 
-This repository includes a self-contained 6-phase Maestro Auto Run build playbook in [`.maestro/playbooks/2026-11-23-RedLine-Build/`](.maestro/playbooks/2026-11-23-RedLine-Build/) to build out `SPEC.md`, all 8-harness manifests, skills, subagents, deterministic compliance scanners, unified `$CREW_CONFIG_DIR` 3-Tier Memory, `PreToolUse` guard, vendored visual `assets/`, hermetic `scripts/install-all.js`, and full zero-dependency Node test suites.
+- [`INSTALL.md`](INSTALL.md) — 9-harness installation guide, CLI flags, install paths, and standby/uninstall posture.
+- [`AGENTS.md`](AGENTS.md) — Core ruleset mirrored verbatim in `skills/redline/SKILL.md`.
+- [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md) — Crew Universe wire envelopes, single-owner store contract, and 3-Tier Memory specification.
+- Run `npm test` (zero external dependencies, Node `>=18`) to verify all hooks, scanners, 3-Tier Memory invariants, 9-harness manifests, and `npm pack` hygiene.
