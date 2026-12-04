@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RedLine JULIAN Emblem (Legal Pad Light)">
+  <title>RedLine JULIAN Emblem (Legal Pad Light)</title>
   <rect x="10" y="10" width="236" height="236" rx="38" fill="#FDFBF3" stroke="#B91C1C" stroke-width="6"/>
   <rect x="22" y="22" width="212" height="212" rx="28" fill="#F5EEDB" stroke="#D6CCB4" stroke-width="2"/>
   <g stroke="#E4DAC1" stroke-width="1.2" opacity="0.85">
@@ -28,6 +29,6 @@
     <line x1="-56" y1="42" x2="56" y2="42" stroke="#B91C1C" stroke-width="5.5" stroke-linecap="round"/>
   </g>
 
-  <text x="128" y="206" text-anchor="middle" font-family="Didot, Georgia, serif" font-size="22" font-weight="700" letter-spacing="3" fill="#1C1917">JULIAN</text>
-  <text x="128" y="224" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2" fill="#B45309">JURIS JULES · C✦</text>
+  <text x="128" y="206" text-anchor="middle" font-family="Didot, &apos;Bodoni MT&apos;, Georgia, &apos;Times New Roman&apos;, &apos;Liberation Serif&apos;, &apos;DejaVu Serif&apos;, serif" font-size="22" font-weight="700" letter-spacing="3" fill="#1C1917">JULIAN</text>
+  <text x="128" y="224" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Roboto, &apos;Helvetica Neue&apos;, Arial, &apos;Liberation Sans&apos;, &apos;DejaVu Sans&apos;, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2" fill="#B45309">JURIS JULES · C✦</text>
 </svg>

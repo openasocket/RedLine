@@ -6,6 +6,7 @@
 
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { isPlainObject } = require('../lib/fs-safe');
 
 const HOOKS_DIR = __dirname;
 const MAX_STDIN = 4 * 1024 * 1024;
@@ -23,7 +24,12 @@ function readStdin(timeoutMs = 1000) {
     const finish = () => {
       if (done) return;
       done = true;
-      try { resolve(JSON.parse(raw.replace(/^\uFEFF/, '') || '{}')); } catch { resolve({}); }
+      try {
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, '') || '{}');
+        resolve(isPlainObject(parsed) ? parsed : {});
+      } catch {
+        resolve({});
+      }
     };
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => {
@@ -47,7 +53,7 @@ function mapCursorToolName(rawName) {
 }
 
 function normalizeCursorPayload(event, cursorInput) {
-  const safe = cursorInput && typeof cursorInput === 'object' ? cursorInput : {};
+  const safe = isPlainObject(cursorInput) ? cursorInput : {};
   const roots = Array.isArray(safe.workspace_roots) ? safe.workspace_roots : [];
   const cwd = safe.cwd || (roots.length > 0 ? roots[0] : process.cwd());
   const sessionId = safe.session_id || safe.conversation_id || safe.generation_id || 'cursor-default';
@@ -67,7 +73,7 @@ function normalizeCursorPayload(event, cursorInput) {
     if (typeof safe.prompt === 'string') base.prompt = safe.prompt;
   } else if (event === 'preToolUse') {
     base.tool_name = mapCursorToolName(safe.tool_name || safe.tool || (safe.command ? 'Shell' : ''));
-    const ti = safe.tool_input && typeof safe.tool_input === 'object' ? { ...safe.tool_input } : {};
+    const ti = isPlainObject(safe.tool_input) ? { ...safe.tool_input } : {};
     if (safe.command && !ti.command) ti.command = safe.command;
     if (safe.file_path && !ti.file_path) ti.file_path = safe.file_path;
     if (safe.path && !ti.file_path) ti.file_path = safe.path;
@@ -86,7 +92,8 @@ function translateNativeOutput(event, rawStdout) {
   } catch {
     parsed = null;
   }
-  const hso = parsed && parsed.hookSpecificOutput ? parsed.hookSpecificOutput : {};
+  const parsedObj = isPlainObject(parsed) ? parsed : null;
+  const hso = parsedObj && isPlainObject(parsedObj.hookSpecificOutput) ? parsedObj.hookSpecificOutput : {};
   const ctx = typeof hso.additionalContext === 'string' ? hso.additionalContext : '';
 
   if (event === 'preToolUse') {

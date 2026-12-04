@@ -17,10 +17,16 @@ const {
   readLedger,
   formatCrewPushback,
 } = require('./ledger');
+const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  readRegularFileSafe,
+} = require('../lib/fs-safe');
 
 const MAX_DIGEST_CHARS = 2400; // <= 800 tokens (~4 chars/token)
 const MAX_SCAN_FILES = 2000;
 const MAX_FILE_BYTES = 512 * 1024;
+const MAX_LOCKFILE_BYTES = 8 * 1024 * 1024;
 
 const ALWAYS_SKIP_DIRS = new Set([
   'node_modules',
@@ -386,51 +392,72 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
 
   // 1. package.json
   const pkgJsonPath = path.join(absRoot, 'package.json');
-  if (fs.existsSync(pkgJsonPath)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
-      manifestsScanned.push('package.json');
-      const rootLic = normalizePkgLicenseField(pkg.license || pkg.licenses);
-      if (rootLic) addEntry(pkg.name || '(root)', pkg.version || '0.0.0', rootLic, 'package.json');
-    } catch { /* ignore malformed */ }
-  }
+  try {
+    const rawPkg = readRegularFileSafe(pkgJsonPath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      encoding: 'utf8',
+      label: pkgJsonPath,
+      allowMissing: true,
+    });
+    if (rawPkg !== null) {
+      const pkg = JSON.parse(rawPkg);
+      if (isPlainObject(pkg)) {
+        manifestsScanned.push('package.json');
+        const rootLic = normalizePkgLicenseField(pkg.license || pkg.licenses);
+        if (rootLic) addEntry(pkg.name || '(root)', pkg.version || '0.0.0', rootLic, 'package.json');
+      }
+    }
+  } catch { /* ignore malformed, symlinked, or oversized */ }
 
   // 2. package-lock.json (v2/v3 packages + v1 dependencies)
   const pkgLockPath = path.join(absRoot, 'package-lock.json');
-  if (fs.existsSync(pkgLockPath)) {
-    try {
-      const lock = JSON.parse(fs.readFileSync(pkgLockPath, 'utf8'));
-      manifestsScanned.push('package-lock.json');
-      if (lock.packages && typeof lock.packages === 'object') {
-        for (const [pkgPath, meta] of Object.entries(lock.packages)) {
-          if (!meta || typeof meta !== 'object') continue;
-          const lic = normalizePkgLicenseField(meta.license || meta.licenses);
-          if (!pkgPath && !lic) continue;
-          const name = pkgPath ? extractNodeModuleName(pkgPath) : meta.name || '(root)';
-          if (lic || pkgPath) {
-            addEntry(name, meta.version || '', lic, 'package-lock.json');
-          }
-        }
-      } else if (lock.dependencies && typeof lock.dependencies === 'object') {
-        const walkV1 = (deps) => {
-          for (const [name, meta] of Object.entries(deps)) {
-            if (!meta || typeof meta !== 'object') continue;
+  try {
+    const rawLock = readRegularFileSafe(pkgLockPath, {
+      maxBytes: MAX_LOCKFILE_BYTES,
+      encoding: 'utf8',
+      label: pkgLockPath,
+      allowMissing: true,
+    });
+    if (rawLock !== null) {
+      const lock = JSON.parse(rawLock);
+      if (isPlainObject(lock)) {
+        manifestsScanned.push('package-lock.json');
+        if (isPlainObject(lock.packages)) {
+          for (const [pkgPath, meta] of Object.entries(lock.packages)) {
+            if (!isPlainObject(meta)) continue;
             const lic = normalizePkgLicenseField(meta.license || meta.licenses);
-            if (lic) addEntry(name, meta.version || '', lic, 'package-lock.json');
-            if (meta.dependencies) walkV1(meta.dependencies);
+            if (!pkgPath && !lic) continue;
+            const name = pkgPath ? extractNodeModuleName(pkgPath) : meta.name || '(root)';
+            if (lic || pkgPath) {
+              addEntry(name, meta.version || '', lic, 'package-lock.json');
+            }
           }
-        };
-        walkV1(lock.dependencies);
+        } else if (isPlainObject(lock.dependencies)) {
+          const walkV1 = (deps) => {
+            for (const [name, meta] of Object.entries(deps)) {
+              if (!isPlainObject(meta)) continue;
+              const lic = normalizePkgLicenseField(meta.license || meta.licenses);
+              if (lic) addEntry(name, meta.version || '', lic, 'package-lock.json');
+              if (isPlainObject(meta.dependencies)) walkV1(meta.dependencies);
+            }
+          };
+          walkV1(lock.dependencies);
+        }
       }
-    } catch { /* ignore malformed */ }
-  }
+    }
+  } catch { /* ignore malformed, symlinked, or oversized */ }
 
   // 3. yarn.lock / pnpm-lock.yaml cues
   for (const lockName of ['yarn.lock', 'pnpm-lock.yaml']) {
     const lp = path.join(absRoot, lockName);
-    if (!fs.existsSync(lp)) continue;
     try {
-      const raw = fs.readFileSync(lp, 'utf8');
+      const raw = readRegularFileSafe(lp, {
+        maxBytes: MAX_LOCKFILE_BYTES,
+        encoding: 'utf8',
+        label: lp,
+        allowMissing: true,
+      });
+      if (raw === null) continue;
       manifestsScanned.push(lockName);
       const lines = raw.replace(/\r\n/g, '\n').split('\n');
       let currentPkg = '';
@@ -453,51 +480,71 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
 
   // 4. Cargo.toml & Cargo.lock
   const cargoTomlPath = path.join(absRoot, 'Cargo.toml');
-  if (fs.existsSync(cargoTomlPath)) {
-    try {
-      const raw = fs.readFileSync(cargoTomlPath, 'utf8');
+  try {
+    const raw = readRegularFileSafe(cargoTomlPath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      encoding: 'utf8',
+      label: cargoTomlPath,
+      allowMissing: true,
+    });
+    if (raw !== null) {
       manifestsScanned.push('Cargo.toml');
       const pkgBlocks = parseTomlBlocks(raw, /^\[package\]$/);
       for (const blk of pkgBlocks) {
         if (blk.license) addEntry(blk.name || '(crate)', blk.version || '', blk.license, 'Cargo.toml');
       }
-    } catch { /* ignore */ }
-  }
+    }
+  } catch { /* ignore */ }
   const cargoLockPath = path.join(absRoot, 'Cargo.lock');
-  if (fs.existsSync(cargoLockPath)) {
-    try {
-      const raw = fs.readFileSync(cargoLockPath, 'utf8');
+  try {
+    const raw = readRegularFileSafe(cargoLockPath, {
+      maxBytes: MAX_LOCKFILE_BYTES,
+      encoding: 'utf8',
+      label: cargoLockPath,
+      allowMissing: true,
+    });
+    if (raw !== null) {
       manifestsScanned.push('Cargo.lock');
       const blocks = parseTomlBlocks(raw, /^\[\[package\]\]$/);
       for (const blk of blocks) {
         if (blk.name && blk.license) addEntry(blk.name, blk.version || '', blk.license, 'Cargo.lock');
       }
-    } catch { /* ignore */ }
-  }
+    }
+  } catch { /* ignore */ }
 
   // 5. pyproject.toml & poetry.lock
   const pyprojPath = path.join(absRoot, 'pyproject.toml');
-  if (fs.existsSync(pyprojPath)) {
-    try {
-      const raw = fs.readFileSync(pyprojPath, 'utf8');
+  try {
+    const raw = readRegularFileSafe(pyprojPath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      encoding: 'utf8',
+      label: pyprojPath,
+      allowMissing: true,
+    });
+    if (raw !== null) {
       manifestsScanned.push('pyproject.toml');
       const nameM = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(raw);
       const licM = /^\s*license\s*=\s*(?:\{\s*text\s*=\s*["']([^"']+)["']\s*\}|["']([^"']+)["'])/m.exec(raw);
       const licVal = licM ? licM[1] || licM[2] : '';
       if (licVal) addEntry((nameM && nameM[1]) || '(python-pkg)', '', licVal, 'pyproject.toml');
-    } catch { /* ignore */ }
-  }
+    }
+  } catch { /* ignore */ }
   const poetryLockPath = path.join(absRoot, 'poetry.lock');
-  if (fs.existsSync(poetryLockPath)) {
-    try {
-      const raw = fs.readFileSync(poetryLockPath, 'utf8');
+  try {
+    const raw = readRegularFileSafe(poetryLockPath, {
+      maxBytes: MAX_LOCKFILE_BYTES,
+      encoding: 'utf8',
+      label: poetryLockPath,
+      allowMissing: true,
+    });
+    if (raw !== null) {
       manifestsScanned.push('poetry.lock');
       const blocks = parseTomlBlocks(raw, /^\[\[package\]\]$/);
       for (const blk of blocks) {
         if (blk.name && blk.license) addEntry(blk.name, blk.version || '', blk.license, 'poetry.lock');
       }
-    } catch { /* ignore */ }
-  }
+    }
+  } catch { /* ignore */ }
 
   // 6. go.mod / go.sum
   const goModPath = path.join(absRoot, 'go.mod');
@@ -511,7 +558,13 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
 
   // 7. models/ model-card license cues
   const modelsDir = path.join(absRoot, 'models');
-  if (fs.existsSync(modelsDir)) {
+  let modelsStat = null;
+  try {
+    modelsStat = fs.lstatSync(modelsDir);
+  } catch {
+    modelsStat = null;
+  }
+  if (modelsStat && !modelsStat.isSymbolicLink() && modelsStat.isDirectory()) {
     const walkModels = (dir, depth = 0) => {
       if (depth > 4) return;
       let items = [];
@@ -521,6 +574,7 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
         return;
       }
       for (const ent of items) {
+        if (ent.isSymbolicLink()) continue;
         const full = path.join(dir, ent.name);
         if (ent.isDirectory()) {
           walkModels(full, depth + 1);
@@ -528,8 +582,11 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
         }
         if (!/\.(?:md|txt|json|ya?ml)$/i.test(ent.name) && !/^license$/i.test(ent.name)) continue;
         try {
-          if (fs.statSync(full).size > MAX_FILE_BYTES) continue;
-          const text = fs.readFileSync(full, 'utf8');
+          const text = readRegularFileSafe(full, {
+            maxBytes: MAX_FILE_BYTES,
+            encoding: 'utf8',
+            label: full,
+          });
           const rel = path.relative(absRoot, full).replace(/\\/g, '/');
           manifestsScanned.push(rel);
           const fmMatch = /^\s*license\s*:\s*["']?([^\n"'#]+?)["']?\s*$/im.exec(text);
@@ -672,7 +729,8 @@ function collectSourceFiles(absRoot, opts = {}) {
       const rel = path.relative(absRoot, full).replace(/\\/g, '/');
       if (!includeTests && isTestFilePath(rel)) continue;
       try {
-        if (fs.statSync(full).size > MAX_FILE_BYTES) continue;
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_FILE_BYTES) continue;
         files.push({ full, rel });
       } catch { /* ignore */ }
     }
@@ -807,6 +865,12 @@ function discoverPolicyDocs(absRoot) {
   ]);
 
   const checkDir = (dir, prefix = '') => {
+    try {
+      const dirSt = fs.lstatSync(dir);
+      if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return;
+    } catch {
+      return;
+    }
     let items = [];
     try {
       items = fs.readdirSync(dir, { withFileTypes: true });
@@ -814,7 +878,7 @@ function discoverPolicyDocs(absRoot) {
       return;
     }
     for (const ent of items) {
-      if (!ent.isFile()) continue;
+      if (ent.isSymbolicLink() || !ent.isFile()) continue;
       const lower = ent.name.toLowerCase();
       if (
         candidateNames.has(lower) ||
@@ -822,7 +886,11 @@ function discoverPolicyDocs(absRoot) {
       ) {
         const full = path.join(dir, ent.name);
         try {
-          const text = fs.readFileSync(full, 'utf8');
+          const text = readRegularFileSafe(full, {
+            maxBytes: DEFAULT_MAX_BYTES,
+            encoding: 'utf8',
+            label: full,
+          });
           found.push({
             rel: prefix ? `${prefix}/${ent.name}` : ent.name,
             text,
@@ -852,7 +920,11 @@ function scanPolicyCodeParity(root = process.cwd(), opts = {}) {
   for (const file of files) {
     let text = '';
     try {
-      text = fs.readFileSync(file.full, 'utf8');
+      text = readRegularFileSafe(file.full, {
+        maxBytes: MAX_FILE_BYTES,
+        encoding: 'utf8',
+        label: file.full,
+      });
     } catch {
       continue;
     }
@@ -1023,7 +1095,11 @@ function scanRegulatoryAndPlatform(root = process.cwd(), opts = {}) {
   for (const file of files) {
     let text = '';
     try {
-      text = fs.readFileSync(file.full, 'utf8');
+      text = readRegularFileSafe(file.full, {
+        maxBytes: MAX_FILE_BYTES,
+        encoding: 'utf8',
+        label: file.full,
+      });
     } catch {
       continue;
     }
@@ -1487,6 +1563,8 @@ if (require.main === module) {
 
 module.exports = {
   MAX_DIGEST_CHARS,
+  MAX_FILE_BYTES,
+  MAX_LOCKFILE_BYTES,
   evaluateSpdxExpression,
   scanLicenses,
   scanPolicyCodeParity,

@@ -19,6 +19,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
+const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  assertRealOrMissingNoSymlink,
+  readRegularFileSafe,
+  atomicWriteFileSafe,
+} = require('../lib/fs-safe');
 
 const VALID_LEVELS = new Set(['lite', 'full', 'paranoid']);
 
@@ -99,19 +106,30 @@ function crewSessionStateDir(env = process.env) {
 
 function atomicWriteJson(filePath, data) {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    const suffix = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-    const tmp = `${filePath}.${suffix}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-    fs.renameSync(tmp, filePath);
-  } catch { /* best-effort */ }
+    const dir = path.dirname(filePath);
+    assertRealOrMissingNoSymlink(dir, 'crew session state dir');
+    atomicWriteFileSafe(filePath, JSON.stringify(data), {
+      mode: 0o600,
+      dirMode: 0o700,
+      label: filePath,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readJsonSafe(filePath) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    if (!filePath) return null;
+    const raw = readRegularFileSafe(filePath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: filePath,
+    });
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -138,8 +156,7 @@ function writeCrewSessionState(sessionId, patch, env = process.env) {
   if (!file) return null;
   const cur = readJsonSafe(file) || {};
   const next = { ...cur, ...patch, updatedAt: Date.now() };
-  atomicWriteJson(file, next);
-  return next;
+  return atomicWriteJson(file, next) ? next : null;
 }
 
 function readPersonaSessionState(personaId, sessionId, env = process.env, personaStateDir = null) {
@@ -151,8 +168,7 @@ function writePersonaSessionState(personaId, sessionId, patch, env = process.env
   if (!file) return null;
   const cur = readJsonSafe(file) || {};
   const next = { ...cur, ...patch, updatedAt: Date.now() };
-  atomicWriteJson(file, next);
-  return next;
+  return atomicWriteJson(file, next) ? next : null;
 }
 
 function clearPersonaOneShot(personaId, sessionId, env = process.env, personaStateDir = null) {
@@ -481,22 +497,36 @@ function hydrationMarker(stateDirPath, personaId, sessionId) {
 
 function isHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return false;
-  try { return fs.existsSync(hydrationMarker(stateDirPath, personaId, sessionId)); } catch { return false; }
+  try {
+    const st = assertRealOrMissingNoSymlink(
+      hydrationMarker(stateDirPath, personaId, sessionId),
+      'hydration marker'
+    );
+    return Boolean(st && st.isFile());
+  } catch {
+    return false;
+  }
 }
 
 function markHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return;
   try {
-    fs.mkdirSync(stateDirPath, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(hydrationMarker(stateDirPath, personaId, sessionId), '1', { mode: 0o600 });
+    assertRealOrMissingNoSymlink(stateDirPath, 'crew hydration state dir');
+    atomicWriteFileSafe(hydrationMarker(stateDirPath, personaId, sessionId), '1', {
+      mode: 0o600,
+      dirMode: 0o700,
+      label: 'hydration marker',
+    });
   } catch { /* best-effort */ }
 }
 
 function clearHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return;
   try {
+    assertRealOrMissingNoSymlink(stateDirPath, 'crew hydration state dir');
     const p = hydrationMarker(stateDirPath, personaId, sessionId);
-    if (fs.existsSync(p)) fs.unlinkSync(p);
+    const st = assertRealOrMissingNoSymlink(p, 'hydration marker');
+    if (st && st.isFile()) fs.unlinkSync(p);
   } catch { /* best-effort */ }
 }
 

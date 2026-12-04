@@ -9,6 +9,12 @@ const path = require('path');
 const { createHash, randomBytes } = require('crypto');
 const { execFileSync } = require('child_process');
 const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  readRegularFileSafe,
+  appendFileSafe,
+} = require('../lib/fs-safe');
+const {
   FRAMING,
   normalizePersona,
   personaLabel,
@@ -475,9 +481,14 @@ function resolveStorePath(root = process.cwd(), env = process.env, sharedOverrid
   if (sharedOverride === false) return localFile;
   if (sharedOverride === true) return sharedFile;
   try {
-    if (fs.existsSync(localFile)) {
-      const parsed = JSON.parse(fs.readFileSync(localFile, 'utf8'));
-      if (parsed && parsed.shared === false) return localFile;
+    const raw = readRegularFileSafe(localFile, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: localFile,
+    });
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (isPlainObject(parsed) && parsed.shared === false) return localFile;
     }
   } catch { /* fall through to shared path */ }
   return sharedFile;
@@ -492,7 +503,12 @@ function setGitExclude(root, excluded) {
     const excludeFile = path.join(infoDir, 'exclude');
     let current = '';
     try {
-      current = fs.readFileSync(excludeFile, 'utf8');
+      const raw = readRegularFileSafe(excludeFile, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        allowMissing: true,
+        label: excludeFile,
+      });
+      if (raw !== null) current = raw;
     } catch { /* empty */ }
     const lines = current
       .replace(/\r\n/g, '\n')
@@ -508,17 +524,27 @@ function readLedger(root = process.cwd(), env = process.env) {
   const localFile = localLedgerFile(root, env);
   const sharedFile = sharedLedgerFile(root);
   try {
-    if (fs.existsSync(localFile)) {
-      const parsed = JSON.parse(fs.readFileSync(localFile, 'utf8'));
-      if (parsed && typeof parsed === 'object' && parsed.shared === false) {
+    const raw = readRegularFileSafe(localFile, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: localFile,
+    });
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (isPlainObject(parsed) && parsed.shared === false) {
         return sanitizeLedger(parsed, env);
       }
     }
   } catch { /* fall through */ }
   try {
-    if (fs.existsSync(sharedFile)) {
-      const parsed = JSON.parse(fs.readFileSync(sharedFile, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
+    const raw = readRegularFileSafe(sharedFile, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: sharedFile,
+    });
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (isPlainObject(parsed)) {
         return sanitizeLedger(parsed, env);
       }
     }
@@ -657,21 +683,30 @@ function appendInboxEscalation(root = process.cwd(), finding = {}, env = process
   }
 
   const inboxPath = path.join(path.resolve(root), RAINMAKER_INBOX_FILE);
-  fs.appendFileSync(inboxPath, line + '\n', 'utf8');
+  appendFileSafe(inboxPath, line + '\n', {
+    mode: 0o600,
+    encoding: 'utf8',
+    label: inboxPath,
+  });
   return record;
 }
 
 function readPendingInboxCount(root = process.cwd()) {
   const inboxPath = path.join(path.resolve(root), RAINMAKER_INBOX_FILE);
-  if (!fs.existsSync(inboxPath)) return 0;
   let count = 0;
   try {
-    const raw = fs.readFileSync(inboxPath, 'utf8');
+    const raw = readRegularFileSafe(inboxPath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: inboxPath,
+    });
+    if (raw === null) return 0;
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t.startsWith('{')) continue;
       try {
         const row = JSON.parse(t);
+        if (!isPlainObject(row)) continue;
         const st = String(row.status || 'pending').toLowerCase();
         if (st === 'pending' || st === 'proposed') count += 1;
       } catch { /* skip malformed line */ }
@@ -760,22 +795,26 @@ function readVibesSummary(root = process.cwd()) {
   let annotations = 0;
   let verifiedCount = 0;
   const annFile = path.join(auditDir, 'annotations.jsonl');
-  if (fs.existsSync(annFile)) {
-    try {
-      const raw = fs.readFileSync(annFile, 'utf8');
+  try {
+    const raw = readRegularFileSafe(annFile, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: annFile,
+    });
+    if (raw !== null) {
       for (const line of raw.split('\n')) {
         const t = line.trim();
         if (!t.startsWith('{')) continue;
         try {
           const row = JSON.parse(t);
-          if (row && typeof row === 'object' && !Array.isArray(row)) {
+          if (isPlainObject(row)) {
             annotations += 1;
             if (row.verified === true) verifiedCount += 1;
           }
         } catch { /* skip malformed line */ }
       }
-    } catch { /* ignore unreadable file */ }
-  }
+    }
+  } catch { /* ignore unreadable file */ }
 
   let incidents = 0;
   const incidentsDir = path.join(auditDir, 'incidents');
@@ -856,10 +895,15 @@ function readCrewPeerSummaries(root = process.cwd(), env = process.env) {
     const { id, storeFile: file } = persona;
     if (id === 'redline' || !file) continue;
     const fp = path.join(absRoot, file);
-    if (!fs.existsSync(fp)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const raw = readRegularFileSafe(fp, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        allowMissing: true,
+        label: fp,
+      });
+      if (raw === null) continue;
+      const parsed = JSON.parse(raw);
+      if (isPlainObject(parsed)) {
         summaries.push({
           id,
           file,

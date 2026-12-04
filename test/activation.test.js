@@ -126,3 +126,83 @@ test('all skills/*/SKILL.md declare disable-model-invocation: true so standalone
     assert.match(fm[1], /^disable-model-invocation:\s*true$/m, `${ent.name}/SKILL.md must set disable-model-invocation: true`);
   }
 });
+
+test('hooks/activation.js hardening: zero Math.random(), symlink rejection with zero .tmp leaks, and non-object JSON safety', () => {
+  const actSource = fs.readFileSync(path.join(HOOKS, 'activation.js'), 'utf8');
+  assert.strictEqual(actSource.includes('Math.random'), false, 'hooks/activation.js must not use Math.random()');
+
+  const act = require('../hooks/activation');
+  const { createHash } = require('crypto');
+  const { tmpHome, env } = makeStandaloneEnv();
+  try {
+    const stateDir = path.join(tmpHome, 'sess-state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const scopedEnv = { ...env, CREW_SESSION_STATE_DIR: stateDir };
+    const sid = 'hardening-sess-1';
+    const hash = createHash('sha256').update(sid).digest('hex').slice(0, 32);
+
+    // 1. Symlinked crew state file rejected cleanly with zero .tmp leaks and untouched target
+    const victim = path.join(tmpHome, 'victim.txt');
+    fs.writeFileSync(victim, 'UNTOUCHED', 'utf8');
+    const crewStateFile = path.join(stateDir, `${hash}.crew.json`);
+    fs.symlinkSync(victim, crewStateFile);
+
+    const writeCrewRes = act.writeCrewSessionState(sid, { enabled: true, level: 'full' }, scopedEnv);
+    assert.strictEqual(writeCrewRes, null, 'writeCrewSessionState must reject symlinked state file');
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+    assert.strictEqual(fs.lstatSync(crewStateFile).isSymbolicLink(), true);
+    assert.deepStrictEqual(
+      fs.readdirSync(stateDir).filter((n) => n.endsWith('.tmp')),
+      [],
+      'zero .tmp files may remain after rejected write'
+    );
+
+    // 2. Symlinked persona state file & hydration marker rejected cleanly with zero .tmp leaks
+    const personaStateFile = path.join(stateDir, `${hash}.redline.activation.json`);
+    fs.symlinkSync(victim, personaStateFile);
+    const writePersonaRes = act.writePersonaSessionState('redline', sid, { enabled: true, level: 'full' }, scopedEnv);
+    assert.strictEqual(writePersonaRes, null, 'writePersonaSessionState must reject symlinked state file');
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+
+    const hydFile = path.join(stateDir, `${hash}.redline.hydrated`);
+    fs.symlinkSync(victim, hydFile);
+    act.markHydrated('redline', sid, stateDir);
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+    assert.strictEqual(act.isHydrated('redline', sid, stateDir), false);
+    assert.deepStrictEqual(
+      fs.readdirSync(stateDir).filter((n) => n.endsWith('.tmp')),
+      [],
+      'zero .tmp files may remain after rejected hydration write'
+    );
+
+    // 3. Symlinked session state directory rejected before creating/writing
+    const realDir = path.join(tmpHome, 'real-target-dir');
+    fs.mkdirSync(realDir, { recursive: true });
+    const symStateDir = path.join(tmpHome, 'sym-state-dir');
+    fs.symlinkSync(realDir, symStateDir);
+    const symDirEnv = { ...env, CREW_SESSION_STATE_DIR: symStateDir };
+    assert.strictEqual(act.writeCrewSessionState('sym-dir-sess', { enabled: true }, symDirEnv), null);
+    assert.deepStrictEqual(fs.readdirSync(realDir), [], 'symlinked state dir must never be written into');
+
+    // 4. Non-object JSON (array, null, string, number) in session state files safely ignored
+    const cleanDir = path.join(tmpHome, 'non-obj-state');
+    fs.mkdirSync(cleanDir, { recursive: true });
+    const nonObjEnv = { ...env, CREW_SESSION_STATE_DIR: cleanDir };
+    const sid2 = 'non-obj-sess';
+    const hash2 = createHash('sha256').update(sid2).digest('hex').slice(0, 32);
+    const crewFile2 = path.join(cleanDir, `${hash2}.crew.json`);
+    const personaFile2 = path.join(cleanDir, `${hash2}.redline.activation.json`);
+
+    for (const payload of ['[]', 'null', '"enabled"', '123', 'true']) {
+      fs.writeFileSync(crewFile2, payload, 'utf8');
+      fs.writeFileSync(personaFile2, payload, 'utf8');
+      assert.strictEqual(act.readCrewSessionState(sid2, nonObjEnv), null, `array/primitive ${payload} must return null`);
+      assert.strictEqual(act.readPersonaSessionState('redline', sid2, nonObjEnv), null);
+      const resolved = act.resolveActivation('redline', sid2, nonObjEnv);
+      assert.strictEqual(resolved.active, false);
+      assert.strictEqual(resolved.mode, 'standby');
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

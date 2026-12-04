@@ -24,6 +24,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  readJsonObjectSafe,
+} = require('../lib/fs-safe');
 
 const SUPPORTED_ENSEMBLE_HARNESSES = Object.freeze([
   'claude',
@@ -707,14 +712,16 @@ function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = proce
   let claudeEnabled = null;
   if (shouldScan('claude')) {
     const claudeSettingsPath = path.join(claudeRoot, 'settings.json');
-    if (fs.existsSync(claudeSettingsPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
-        if (parsed && parsed.enabledPlugins && typeof parsed.enabledPlugins === 'object') {
-          claudeEnabled = parsed.enabledPlugins;
-        }
-      } catch { /* ignore unreadable settings */ }
-    }
+    try {
+      const parsed = readJsonObjectSafe(claudeSettingsPath, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        allowMissing: true,
+        label: claudeSettingsPath,
+      });
+      if (parsed && isPlainObject(parsed.enabledPlugins)) {
+        claudeEnabled = parsed.enabledPlugins;
+      }
+    } catch { /* ignore unreadable, symlinked, oversized, or non-object settings */ }
   }
 
   let grokEntries = null;

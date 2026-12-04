@@ -8,9 +8,17 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { randomBytes } = require('crypto');
+const {
+  atomicWriteFileSafe,
+  assertNoSymlinkAncestors,
+  isPlainObject,
+  readJsonObjectSafe,
+  readRegularFileSafe,
+} = require('../lib/fs-safe');
 
 const VALID_TOOLING_MODES = Object.freeze(new Set(['auto', 'enabled', 'disabled']));
+const SAFE_WINDOWS_PATHEXT = Object.freeze(['.EXE', '.CMD', '.BAT', '.COM']);
+const SAFE_WINDOWS_PATHEXT_SET = new Set(SAFE_WINDOWS_PATHEXT);
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_PROMPT_BYTES = 64 * 1024;
 const CONTROL_CHARS_RE = /[\0\r\n]/;
@@ -74,37 +82,16 @@ function readRegularFileBounded(filePath, maxBytes = MAX_CONFIG_BYTES) {
   if (typeof filePath !== 'string' || !filePath.trim()) return null;
   if (CONTROL_CHARS_RE.test(filePath) || TRAVERSAL_SEG_RE.test(filePath)) return null;
   const abs = path.resolve(filePath);
-  let lstat;
   try {
-    lstat = fs.lstatSync(abs);
-  } catch {
-    return null;
-  }
-  if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.size > maxBytes) {
-    return null;
-  }
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-  let fd = null;
-  try {
-    fd = fs.openSync(abs, flags);
-    const fstat = fs.fstatSync(fd);
-    if (!fstat.isFile() || fstat.size > maxBytes) return null;
-    const buf = Buffer.allocUnsafe(fstat.size);
-    let offset = 0;
-    while (offset < fstat.size) {
-      const n = fs.readSync(fd, buf, offset, fstat.size - offset, null);
-      if (n <= 0) break;
-      offset += n;
-    }
-    const text = buf.subarray(0, offset).toString('utf8');
-    if (text.includes('\0')) return null;
+    const text = readRegularFileSafe(abs, {
+      maxBytes,
+      encoding: 'utf8',
+      label: abs,
+    });
+    if (typeof text !== 'string' || text.includes('\0')) return null;
     return text;
   } catch {
     return null;
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
   }
 }
 
@@ -116,6 +103,7 @@ function validatePromptFilePath(candidatePath) {
   const abs = path.resolve(trimmed);
   let lstat;
   try {
+    assertNoSymlinkAncestors(path.dirname(abs), abs);
     lstat = fs.lstatSync(abs);
   } catch {
     return null;
@@ -131,7 +119,7 @@ function readJsonSafeBounded(filePath) {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -171,7 +159,6 @@ function writeLocalRedlineToolingConfig(tooling, opts = {}) {
   const homeDir = opts.homeDir || null;
   const dryRun = Boolean(opts.dryRun);
   const configPath = resolveRedlineConfigPath(env, homeDir);
-  const redlineDir = path.dirname(configPath);
 
   const toolingPayload = {
     sloptimize: normalizeToolingMode(tooling && tooling.sloptimize, '--sloptimize'),
@@ -188,31 +175,23 @@ function writeLocalRedlineToolingConfig(tooling, opts = {}) {
     };
   }
 
-  for (const checkPath of [redlineDir, configPath]) {
-    try {
-      if (fs.lstatSync(checkPath).isSymbolicLink()) {
-        throw new Error(`Refusing to write RedLine tooling config through symlink: ${path.basename(checkPath)}`);
-      }
-    } catch (err) {
-      if (err && err.code !== 'ENOENT') throw err;
-    }
-  }
-
-  const existing = readJsonSafeBounded(configPath) || {};
+  const existing =
+    readJsonObjectSafe(configPath, {
+      allowMissing: true,
+      maxBytes: MAX_CONFIG_BYTES,
+      label: configPath,
+    }) || {};
   const next = {
     ...existing,
     toolingIntegration: toolingPayload,
   };
 
-  fs.mkdirSync(redlineDir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${configPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpPath, configPath);
-  } catch (err) {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-    throw err;
-  }
+  atomicWriteFileSafe(configPath, JSON.stringify(next, null, 2) + '\n', {
+    encoding: 'utf8',
+    mode: 0o600,
+    dirMode: 0o700,
+    label: configPath,
+  });
 
   return {
     action: 'persisted',
@@ -304,14 +283,29 @@ function resolveToolingPolicy(options = {}) {
   };
 }
 
-function findExecutableOnPath(cmdName, env = process.env) {
+function resolveWindowsPathExts(env = process.env) {
+  const hasExplicit = Boolean(env && typeof env.PATHEXT === 'string' && env.PATHEXT.trim() !== '');
+  if (!hasExplicit) return [...SAFE_WINDOWS_PATHEXT];
+  const allowed = [];
+  const seen = new Set();
+  for (const part of env.PATHEXT.split(';')) {
+    const trimmed = part.trim();
+    const upper = trimmed.toUpperCase();
+    if (!trimmed || !SAFE_WINDOWS_PATHEXT_SET.has(upper) || seen.has(upper)) continue;
+    seen.add(upper);
+    allowed.push(trimmed);
+  }
+  return allowed;
+}
+
+function findExecutableOnPath(cmdName, env = process.env, platform = process.platform) {
   if (typeof cmdName !== 'string' || !/^[A-Za-z0-9._-]+$/.test(cmdName)) return null;
   const pathVal = (env && (env.PATH || env.Path)) || '';
   if (!pathVal) return null;
-  const dirs = String(pathVal).split(path.delimiter).filter(Boolean);
-  const exts = process.platform === 'win32'
-    ? String((env && env.PATHEXT) || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
-    : [''];
+  const isWin = platform === 'win32';
+  const delimiter = isWin ? ';' : path.delimiter;
+  const dirs = String(pathVal).split(delimiter).filter(Boolean);
+  const exts = isWin ? resolveWindowsPathExts(env) : [''];
 
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -319,7 +313,7 @@ function findExecutableOnPath(cmdName, env = process.env) {
       try {
         const stat = fs.statSync(candidate);
         if (!stat.isFile()) continue;
-        if (process.platform !== 'win32') {
+        if (!isWin) {
           fs.accessSync(candidate, fs.constants.X_OK);
         }
         return candidate;
@@ -454,6 +448,7 @@ function buildToolingContextLine(evaluation) {
 
 module.exports = {
   VALID_TOOLING_MODES,
+  SAFE_WINDOWS_PATHEXT,
   normalizeToolingMode,
   isTruthyFlag,
   resolveRedlineConfigPath,
@@ -462,6 +457,7 @@ module.exports = {
   readCrewRegistryTooling,
   writeLocalRedlineToolingConfig,
   resolveToolingPolicy,
+  resolveWindowsPathExts,
   findExecutableOnPath,
   evaluateToolingRuntime,
   formatShellCommand,

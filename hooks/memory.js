@@ -8,6 +8,12 @@
 const fs = require('fs');
 const path = require('path');
 const { randomBytes } = require('crypto');
+const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  readRegularFileSafe,
+  appendFileSafe,
+} = require('../lib/fs-safe');
 const { crewConfigDir, atomicWriteFileSync } = require('./lib');
 const {
   REGULATED_TIERS,
@@ -552,16 +558,21 @@ function serializeJsonlLine(record) {
 }
 
 function readJsonlFile(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return [];
+  if (!filePath) return [];
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const raw = readRegularFileSafe(filePath, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: filePath,
+    });
+    if (raw === null) return [];
     const records = [];
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed.startsWith('{')) continue;
       try {
         const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (isPlainObject(parsed)) {
           records.push(parsed);
         }
       } catch { /* skip malformed line */ }
@@ -784,8 +795,15 @@ function readLearnedSkills(paths) {
     const slug = ent.name.slice(0, -3);
     if (!SAFE_SLUG_RE.test(slug)) continue;
     try {
-      const raw = fs.readFileSync(path.join(paths.learnedSkillsDir, ent.name), 'utf8');
-      records.push(parseLearnedSkillMarkdown(raw, slug, paths.scope));
+      const skillPath = path.join(paths.learnedSkillsDir, ent.name);
+      const raw = readRegularFileSafe(skillPath, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        allowMissing: true,
+        label: skillPath,
+      });
+      if (raw !== null) {
+        records.push(parseLearnedSkillMarkdown(raw, slug, paths.scope));
+      }
     } catch { /* skip unreadable file */ }
   }
   records.sort((a, b) => String(a.createdAtIso).localeCompare(String(b.createdAtIso)));
@@ -1059,10 +1077,15 @@ function sanitizeCanonData(data = {}, paths) {
 
 function readTeamCanon(opts = {}) {
   const paths = resolveMemoryPaths(opts);
-  if (!fs.existsSync(paths.canonTruthFile)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(paths.canonTruthFile, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    const raw = readRegularFileSafe(paths.canonTruthFile, {
+      maxBytes: DEFAULT_MAX_BYTES,
+      allowMissing: true,
+      label: paths.canonTruthFile,
+    });
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -1110,8 +1133,12 @@ function appendCausalGraphEdge(edge = {}, opts = {}) {
   };
 
   const line = serializeJsonlLine(record);
-  fs.mkdirSync(path.dirname(paths.causalGraphFile), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(paths.causalGraphFile, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendFileSafe(paths.causalGraphFile, line + '\n', {
+    mode: 0o600,
+    dirMode: 0o700,
+    encoding: 'utf8',
+    label: paths.causalGraphFile,
+  });
   return { ok: true, allowed: true, path: paths.causalGraphFile, edge: record };
 }
 
@@ -1500,8 +1527,12 @@ function recordGrpoSignal({
   };
 
   const line = serializeJsonlLine(signalRecord);
-  fs.mkdirSync(path.dirname(paths.grpoSignalsFile), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(paths.grpoSignalsFile, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendFileSafe(paths.grpoSignalsFile, line + '\n', {
+    mode: 0o600,
+    dirMode: 0o700,
+    encoding: 'utf8',
+    label: paths.grpoSignalsFile,
+  });
 
   return {
     ok: true,

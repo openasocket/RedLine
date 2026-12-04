@@ -11,3 +11,6 @@ worktrees/
 .maestro/history/
 .maestro/cache/
 coverage/
+rustygraphify-out/
+.maestro/
+.crew/flashmob/

@@ -16,6 +16,11 @@ const _act = require('./activation');
 const fs = require('fs');
 const path = require('path');
 const {
+  DEFAULT_MAX_BYTES,
+  isPlainObject,
+  readRegularFileSafe,
+} = require('../lib/fs-safe');
+const {
   readInput,
   readLevel,
   crewConfigDir,
@@ -408,10 +413,12 @@ function computeResultingContent(toolName, toolInput, filePath, cwd) {
   let existing = null;
   if (resolved) {
     try {
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-        existing = fs.readFileSync(resolved, 'utf8');
-      }
-    } catch { /* ignore unreadable file */ }
+      existing = readRegularFileSafe(resolved, {
+        maxBytes: DEFAULT_MAX_BYTES,
+        allowMissing: true,
+        label: resolved,
+      });
+    } catch { /* ignore unreadable, symlinked, or oversized file */ }
   }
 
   if (t === 'edit' || t === 'edit_file' || t === 'search_replace') {
@@ -783,7 +790,7 @@ function checkViralLicenseAddition(basename, resulting, snippets) {
     if (resulting.isFull) {
       try {
         const parsed = JSON.parse(fullText);
-        if (parsed && typeof parsed === 'object') {
+        if (isPlainObject(parsed)) {
           if (parsed.reviewOverride) return null;
           const lic = typeof parsed.license === 'string' ? parsed.license : '';
           if (lic && VIRAL_LICENSE_RE.test(lic)) {
@@ -808,7 +815,7 @@ function checkViralLicenseAddition(basename, resulting, snippets) {
     if (resulting.isFull) {
       try {
         const parsed = JSON.parse(fullText);
-        if (parsed && typeof parsed === 'object') {
+        if (isPlainObject(parsed)) {
           if (parsed.reviewOverride || (parsed.licensePolicy && parsed.licensePolicy.reviewOverride)) {
             return null;
           }
@@ -851,13 +858,13 @@ function evaluateGuard(input = {}, env = process.env) {
 
   const toolName = String(input.tool_name || input.toolName || input.tool || '').trim();
   const normalizedTool = normalizeToolName(toolName);
-  const toolInput = (input.tool_input && typeof input.tool_input === 'object')
+  const toolInput = isPlainObject(input.tool_input)
     ? input.tool_input
-    : (input.toolInput && typeof input.toolInput === 'object'
+    : (isPlainObject(input.toolInput)
         ? input.toolInput
-        : (input.input && typeof input.input === 'object'
+        : (isPlainObject(input.input)
             ? input.input
-            : (input.arguments && typeof input.arguments === 'object' ? input.arguments : {})));
+            : (isPlainObject(input.arguments) ? input.arguments : {})));
 
   const role = String(env.REDLINE_ROLE || '').trim().toLowerCase();
   const activePersona = String(env.CREW_ACTIVE_PERSONA || '').trim().toLowerCase();
@@ -1020,18 +1027,20 @@ function evaluateGuard(input = {}, env = process.env) {
         // Hard Compliance Compartment Wall on commercial .redline.json
         try {
           const parsed = JSON.parse(tResulting.text);
-          const tier = String(
-            (parsed && parsed.compartment && parsed.compartment.tier) || 'commercial'
-          ).trim().toLowerCase();
-          if (!REGULATED_TIERS.has(tier)) {
-            const markers = findRegulatedMarkers(parsed);
-            if (markers.length > 0) {
-              const kinds = markers.map((m) => m.kind).join(', ');
-              return {
-                decision: 'deny',
-                kind: 'compartment-wall',
-                reason: `Hard Compliance Compartment Wall blocked writing regulated markers [${kinds}] into commercial .redline.json. Isolate regulated workloads in a cmmc/finsec/hipaa enclave with allowGlobalExport: false.`,
-              };
+          if (isPlainObject(parsed)) {
+            const tier = String(
+              (isPlainObject(parsed.compartment) && parsed.compartment.tier) || 'commercial'
+            ).trim().toLowerCase();
+            if (!REGULATED_TIERS.has(tier)) {
+              const markers = findRegulatedMarkers(parsed);
+              if (markers.length > 0) {
+                const kinds = markers.map((m) => m.kind).join(', ');
+                return {
+                  decision: 'deny',
+                  kind: 'compartment-wall',
+                  reason: `Hard Compliance Compartment Wall blocked writing regulated markers [${kinds}] into commercial .redline.json. Isolate regulated workloads in a cmmc/finsec/hipaa enclave with allowGlobalExport: false.`,
+                };
+              }
             }
           }
         } catch { /* already validated by checkRedlineJson */ }
