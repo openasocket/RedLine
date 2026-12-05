@@ -303,6 +303,34 @@ test('AGENTS.md and skills/redline/SKILL.md match byte-for-byte (<=110 lines), c
   assert.match(agentsRaw, /Grounded Candor/i);
   assert.match(agentsRaw, /Anti-Sycophancy/i);
 
+  // Fleet-wide Git Commits & Releases policy parity across every commit/release instruction surface
+  for (const rel of [
+    'AGENTS.md',
+    'skills/redline/SKILL.md',
+    'agents/redline.md',
+    '.github/copilot-instructions.md',
+    'rules/redline.mdc',
+    'CREW_PROTOCOL.md',
+  ]) {
+    const doc = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.match(doc, /Crew:\s*RedLine/, `${rel} must specify the Crew: RedLine git commit trailer`);
+    assert.match(doc, /CREW_GIT_TRAILERS=0/, `${rel} must document CREW_GIT_TRAILERS=0 opt-out`);
+    assert.match(doc, /"gitTrailers":\s*false/, `${rel} must document "gitTrailers": false opt-out`);
+    assert.match(doc, /bulleted body/i, `${rel} must require a bulleted commit body`);
+    assert.match(doc, /--generate-notes/, `${rel} must forbid relying on bare --generate-notes`);
+    assert.match(doc, /What's Changed/, `${rel} must require explicit "## What's Changed" release notes`);
+  }
+
+  // Every skills/*/SKILL.md frontmatter description must stay <= 140 UTF-8 bytes
+  for (const ent of fs.readdirSync(path.join(REPO_ROOT, 'skills'), { withFileTypes: true })) {
+    if (!ent.isDirectory()) continue;
+    const raw = fs.readFileSync(path.join(REPO_ROOT, 'skills', ent.name, 'SKILL.md'), 'utf8');
+    const descMatch = raw.match(/^description:\s*"?(.*?)"?\s*$/m);
+    assert.ok(descMatch, `skills/${ent.name}/SKILL.md missing frontmatter description`);
+    const descBytes = Buffer.byteLength(descMatch[1], 'utf8');
+    assert.ok(descBytes <= 140, `skills/${ent.name}/SKILL.md description is ${descBytes} bytes (must be <= 140)`);
+  }
+
   const forbidden = ['CLAUDE_' + 'PLUGIN_ROOT', 'hookSpecific' + 'Output'];
   const checkFiles = [
     'AGENTS.md',

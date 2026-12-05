@@ -18,6 +18,7 @@
 | **Canonical Wire Envelopes** | `[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]` |
 | **Shared Intake Queue** | `.rainmaker-inbox.jsonl` *(append-only `< 4096`B UTF-8, LF-only; drained solely by RainMaker)* |
 | **Automation Engine** | **Crew Spark (`✦`)** (`.crew/sparks.yaml`, `crew spark`, optional read-fallback `.maestro/cue.yaml`) |
+| **Git Commits & Releases** | Subject + bulleted body (changes + verification) + single-line `Crew:` trailer (unless `CREW_GIT_TRAILERS=0` / `"gitTrailers": false`); explicit Markdown release notes (`--notes`/`--notes-file`, never bare `--generate-notes`) |
 | **Rigor Levels** | `lite`, `full` *(default)*, `paranoid`, `off` |
 
 **Shared Pitch (used verbatim across `package.json`, all 9 harness manifests — `claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor` — and `README.md`):**
