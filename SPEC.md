@@ -20,7 +20,7 @@
 | **Automation Engine** | **Crew Spark (`✦`)** (`.crew/sparks.yaml`, `crew spark`, optional read-fallback `.maestro/cue.yaml`) |
 | **Rigor Levels** | `lite`, `full` *(default)*, `paranoid`, `off` |
 
-**Shared Pitch (used verbatim across `package.json`, all 8 harness manifests, and `README.md`):**
+**Shared Pitch (used verbatim across `package.json`, all 9 harness manifests — `claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor` — and `README.md`):**
 
 ```text
 Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.
@@ -35,12 +35,14 @@ Every tracked artifact across all 6 build phases conforms to this exact layout:
 ```text
 RedLine/
 ├── AGENTS.md                           # Core persona ruleset (<= 110 lines, mirrored verbatim in skills/redline/SKILL.md)
-├── CREW_PROTOCOL.md                    # 13-persona interop, wire envelopes, 3-tier memory & Crew Spark contract
+├── CREW_PROTOCOL.md                    # 13-persona interop, §4.5 dynamic registry, wire envelopes, 3-tier memory & Crew Spark contract
+├── INSTALL.md                          # Standalone & multi-harness installation guide across all 9 harnesses
 ├── LICENSE                             # MIT License (RedLine contributors)
-├── README.md                           # Dual-adaptive header, shared pitch, 3 Gates, skills & 8-harness install guide
+├── README.md                           # Dual-adaptive header, shared pitch, 3 Gates, skills & 9-harness install guide
 ├── SPEC.md                             # This technical specification
-├── package.json                        # Zero-dependency Node >=18 manifest, bin: redline-sync, pi entry
-├── plugin.json                         # Antigravity CLI root manifest (NO hooks key)
+├── package.json                        # Zero-dependency Node >=18 manifest, bin: redline-sync, pi entry, strict files allowlist
+├── crew-persona.json                   # §4.5 self-describing persona descriptor (pipelinePriority: 110, 9-harness installerTargets)
+├── plugin.json                         # Antigravity CLI root manifest (skills: "./skills", agents: "./agents", NO hooks key; skills/plugin.json MUST NOT exist)
 ├── gemini-extension.json               # Gemini CLI manifest (contextFileName: "AGENTS.md")
 ├── .redline.json                       # Sanitized single-owner compliance store (shared: true by default)
 ├── .gitignore                          # Excludes local scratch, logs, node_modules, coverage, env files
@@ -49,64 +51,102 @@ RedLine/
 │   ├── plugin.json                     # Claude Code manifest (hooks: ["./hooks/claude-hooks.json"])
 │   └── marketplace.json                # Claude Code marketplace catalog
 ├── .codex-plugin/
-│   └── plugin.json                     # OpenAI Codex manifest (skills: "./skills/", hooks: "./hooks/claude-hooks.json")
+│   └── plugin.json                     # OpenAI Codex manifest (skills: "./skills/", MUST NOT define a "hooks" key)
+├── .cursor-plugin/
+│   ├── plugin.json                     # Cursor manifest (rules, skills, agents, hooks: "./hooks/cursor-hooks.json")
+│   └── marketplace.json                # Cursor marketplace catalog (plugins[0].source: "./")
 ├── .crew/
+│   ├── sparks.example.yaml             # Example Crew Spark (.crew/sparks.yaml) workflow configuration
 │   └── universe-links.json             # Repo-safe Crew Universe topology manifest (zero secrets/URLs/local paths)
 ├── .github/
 │   ├── copilot-instructions.md         # GitHub Copilot concise adapter pointing to AGENTS.md & skills/
-│   └── plugin/
-│       └── plugin.json                 # GitHub Copilot CLI manifest (skills: "skills/", NO hooks key)
+│   ├── plugin/
+│   │   └── plugin.json                 # GitHub Copilot CLI manifest (skills: "skills/", NO hooks key)
+│   └── workflows/
+│       └── ci.yml                      # Automated CI test & hygiene workflow
 ├── .grok-plugin/
-│   └── marketplace.json                # Grok CLI marketplace manifest (source: "./skills")
+│   └── marketplace.json                # Grok CLI marketplace manifest (plugins[0].source: "./")
 ├── .opencode/
 │   └── plugins/
 │       └── redline.mjs                 # OpenCode / Kilo Code native ESM adapter (setup + server)
 ├── pi-extension/
 │   ├── package.json                    # { "type": "module" }
 │   └── index.js                        # Pi / Oh My Pi native ESM extension (commands, status strip, context hooks)
+├── rules/
+│   └── redline.mdc                     # Cursor MDC ruleset adapter pointing to AGENTS.md & skills/
+├── lib/
+│   └── fs-safe.js                      # Fail-closed O_NOFOLLOW symlink checks, bounded reads, atomic writes/appends & staged dir swaps
 ├── agents/
 │   ├── redline.md                      # Full Juris Jules subagent definition
 │   └── redline-auditor.md              # Read-only compliance, license & policy-parity auditor subagent
-├── skills/
-│   ├── plugin.json                     # Antigravity CLI skills-dir manifest (skills: ".", NO hooks key)
-│   ├── redline/SKILL.md                # Core skill (body byte-for-byte identical to AGENTS.md, <= 110 lines)
-│   ├── redline-policy/SKILL.md         # Branch 1: Policy-Matches-Code auditor
-│   ├── redline-license/SKILL.md        # Branch 2: OSS SPDX & attribution hygiene scanner
-│   ├── redline-regulatory/SKILL.md     # Branch 3: GDPR/CCPA & App Store / Play / Stripe pre-flight auditor
-│   ├── redline-review/SKILL.md         # Wire emitter ([REDLINE-REVIEW], [CREW-PUSHBACK], [CREW-SYNC])
-│   └── redline-memory/SKILL.md         # Unified $CREW_CONFIG_DIR 3-Tier Memory inspector
+├── skills/                             # NOTE: skills/plugin.json MUST NOT exist (root plugin.json is canonical)
+│   ├── redline/
+│   │   ├── SKILL.md                    # Core skill (body byte-for-byte identical to AGENTS.md, <= 110 lines)
+│   │   └── agents/openai.yaml          # Codex/OpenAI skill UI metadata
+│   ├── redline-policy/
+│   │   ├── SKILL.md                    # Branch 1: Policy-Matches-Code auditor
+│   │   └── agents/openai.yaml          # Codex/OpenAI skill UI metadata
+│   ├── redline-license/
+│   │   ├── SKILL.md                    # Branch 2: OSS SPDX & attribution hygiene scanner
+│   │   └── agents/openai.yaml          # Codex/OpenAI skill UI metadata
+│   ├── redline-regulatory/
+│   │   ├── SKILL.md                    # Branch 3: GDPR/CCPA & App Store / Play / Stripe pre-flight auditor
+│   │   └── agents/openai.yaml          # Codex/OpenAI skill UI metadata
+│   ├── redline-review/
+│   │   ├── SKILL.md                    # Wire emitter ([REDLINE-REVIEW], [CREW-PUSHBACK], [CREW-SYNC])
+│   │   └── agents/openai.yaml          # Codex/OpenAI skill UI metadata
+│   └── redline-memory/
+│       ├── SKILL.md                    # Unified $CREW_CONFIG_DIR 3-Tier Memory inspector
+│       └── agents/openai.yaml          # Codex/OpenAI skill UI metadata
 ├── hooks/
-│   ├── claude-hooks.json               # SessionStart, SubagentStart, UserPromptSubmit, PreToolUse wiring (NO hooks/hooks.json)
+│   ├── activation.js                   # Standalone silent-standby, one-shot, /redline on, and /crew on coordinator
+│   ├── claude-hooks.json               # Claude Code SessionStart, SubagentStart, UserPromptSubmit, PreToolUse wiring (NO hooks/hooks.json)
+│   ├── cursor-adapter.js               # Cursor hook bridge normalizing Cursor payloads to RedLine hooks
+│   ├── cursor-hooks.json               # Cursor sessionStart, subagentStart, beforeSubmitPrompt, preToolUse wiring
 │   ├── lib.js                          # Shared config, levels, personas, session state, stdin/stdout helpers, rules()
-│   ├── ensemble.js                     # Exact 13-persona CREW_PIPELINE_ORDER, leader election & footer adaptation
-│   ├── ledger.js                       # Single-owner .redline.json, censorship, inbox appends, wire builders, VIBES & Spark readers
+│   ├── ensemble.js                     # Canonical 13-persona order, §4.5 dynamic registry discovery, Layer 2 harness scoping & leader election
+│   ├── ledger.js                       # Single-owner .redline.json, censorship, safe inbox appends, wire builders, VIBES & Spark readers
 │   ├── scanner.js                      # Zero-Noise SPDX, policy-vs-code, and regulatory/platform scanners + CLI
 │   ├── memory.js                       # Canonical $CREW_CONFIG_DIR 3-Tier Memory, Enclave Wall, anti-poisoning & GRPO
-│   ├── guard.js                        # PreToolUse guard (.ai-audit/.crew.json RO, single-owner, secrets, overclaims, enclave)
-│   ├── prompt.js                       # UserPromptSubmit command router (/redline, /jules, /redline-memory)
-│   ├── session-start.js                # SessionStart compact store + deviation-driven memory injector
-│   └── subagent-start.js               # SubagentStart compliance floor & compact context propagator
+│   ├── guard.js                        # Cross-harness PreToolUse guard (.ai-audit/.crew.json RO, symlink closure, single-owner, secrets, unsafe shell/code, overclaims, enclave)
+│   ├── prompt.js                       # UserPromptSubmit command router (/redline, /jules, /crew, /redline-memory)
+│   ├── session-start.js                # SessionStart compact store + deviation-driven memory injector (silent in standby)
+│   ├── subagent-start.js               # SubagentStart compliance floor & compact context propagator
+│   └── tooling.js                      # Tri-state SlopTimize (`st`) and RustyGraphify graph-navigation runtime policy
 ├── templates/
 │   └── sparks.yaml                     # Starter Crew Spark (.crew/sparks.yaml) automation template
 ├── scripts/
+│   ├── antigravity-mode.js             # Reversible Antigravity 1x skills (default) vs 4x agents mode & manifest sync
 │   ├── build-assets.mjs                # Pure Node zero-dependency Dual Adaptive visual asset generator
-│   └── install-all.js                  # Hermetic RT-GATE-10 cross-platform 8-harness installer & cache pruner
+│   ├── codex-config.js                 # Safe Codex config.toml legacy subagent migration via codex app-server
+│   ├── cursor-sync.js                  # Hermetic Cursor plugin, rules, skills, agents & ~/.cursor/hooks.json sync
+│   └── install-all.js                  # Hermetic RT-GATE-10 cross-platform 9-harness installer, registry publisher & cache pruner
 ├── assets/
-│   ├── logo.svg, logo.png, logo-dark.svg, logo-dark.png
-│   ├── julian.svg, julian.png, julian-dark.svg, julian-dark.png
-│   ├── julia.svg, julia.png, julia-dark.svg, julia-dark.png
-│   ├── badge.svg, badge.png, badge-dark.svg, badge-dark.png
-│   ├── badge-julia.svg, badge-julia.png, badge-julia-dark.svg, badge-julia-dark.png
-│   ├── seal.svg, seal.png, seal-dark.svg, seal-dark.png
-│   ├── seal-julia.svg, seal-julia.png, seal-julia-dark.svg, seal-julia-dark.png
+│   ├── logo.svg, logo.png (760×220), logo-dark.svg, logo-dark.png (760×220)
+│   ├── hero-dual.png (1600×760), hero-dual-dark.png (1600×760)
+│   ├── julian.svg (256×256), julian.png (1024×1024), julian-dark.svg, julian-dark.png, julian-sticker.png (1024×1024)
+│   ├── julia.svg (256×256), julia.png (1024×1024), julia-dark.svg, julia-dark.png, julia-sticker.png (1024×1024)
+│   ├── badge.svg, badge.png (360×96), badge-dark.svg, badge-dark.png (360×96)
+│   ├── badge-julia.svg, badge-julia.png (360×96), badge-julia-dark.svg, badge-julia-dark.png (360×96)
+│   ├── seal.svg, seal.png (256×256), seal-dark.svg, seal-dark.png (256×256)
+│   ├── seal-julia.svg, seal-julia.png (256×256), seal-julia-dark.svg, seal-julia-dark.png (256×256)
 │   └── icons/
 │       ├── favicon-16x16.png, favicon-32x32.png, favicon-48x48.png
 │       ├── apple-touch-icon.png, icon-192.png, icon-512.png, icon-1024.png
+│       ├── icon-julian-512.png (512×512), icon-julia-512.png (512×512)
 │       └── redline.icns
-└── test/
-    ├── hooks.test.js                   # Hooks core, 13-persona ensemble, ledger, scanner, guard, prompt & lifecycle tests
+└── test/                               # 11 test files, 81 tests (`npm test`)
+    ├── activation.test.js              # Standalone silent standby, one-shot, /redline on & /crew on activation tests
+    ├── antigravity-mode.test.js        # Antigravity 1x skills vs 4x agents mode, manifest sync & symlink rejection tests
+    ├── assets-xml.test.js              # SVG XML well-formedness & brand asset integrity tests
+    ├── codex-marketplace.test.js       # Codex plugin/marketplace sync & codex-config.js migration tests
+    ├── cursor.test.js                  # Cursor manifest, cursor-adapter.js & cursor-sync.js tests
+    ├── fs-safe.test.js                 # lib/fs-safe.js O_NOFOLLOW, bounded reads, atomic writes/appends & staged swap tests
+    ├── graph-navigation.test.js        # hooks/tooling.js SlopTimize & RustyGraphify tri-state policy tests
+    ├── hooks.test.js                   # Hooks core, ensemble/§4.5 registry, ledger, scanner, guard, prompt & lifecycle tests
+    ├── installer-hardening.test.js     # RT-GATE-10, symlink safety, cache pruning & installer hardening tests
     ├── memory.test.js                  # $CREW_CONFIG_DIR 3-Tier Memory, Enclave Wall, anti-poisoning, GRPO & cap tests
-    └── portable.test.js                # 8-harness parity, ESM imports, assets, Crew Spark, installer & path hygiene tests
+    └── portable.test.js                # 9-harness parity, ESM imports, assets, Crew Spark, installer & path hygiene tests
 ```
 
 ---
@@ -114,18 +154,35 @@ RedLine/
 ## 3. Zero-Dependency Node `>=18` Runtime Contract
 
 1. **Zero External Dependencies:** All hooks, scanners, memory engines, asset builders, installers, and tests run strictly on Node.js `>=18` built-in modules (`node:fs`, `node:os`, `node:path`, `node:crypto`, `node:child_process`, `node:module`, `node:url`, `node:zlib`, `node:test`, `node:assert/strict`). No `node_modules/` installation is ever required.
-2. **Atomic Persistence & Least-Privilege Modes:** State files, local configs, and JSON stores write to a sibling `.tmp` file and atomically replace via `fs.renameSync`. Local config/state directories use mode `0o700` and files use mode `0o600`.
+2. **Fail-Closed Filesystem Safety (`lib/fs-safe.js`) & Least-Privilege Modes:** All hook and installer filesystem I/O routes through `lib/fs-safe.js`:
+   - Rejects symlinks across ancestors, targets, and destination trees (`O_NOFOLLOW` + `lstatSync`; allowing macOS verified system root symlinks `/var`, `/tmp`, `/etc` only as exact top-level ancestors).
+   - Enforces bounded 1 MiB regular-file reads (`readRegularFileSafe`, `readJsonObjectSafe` with `fstatSync` + streaming read cap).
+   - Writes state files, local configs, and JSON stores via `atomicWriteFileSafe()` using exclusive `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` temp files, `fsyncSync`, and atomic `fs.renameSync` replacement (local config/state directories use mode `0o700` and sensitive files use mode `0o600`).
+   - Appends JSONL logs via `appendFileSafe()` using `O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW` + `fstatSync` regular-file verification + `fsyncSync`.
+   - Performs directory replacements via `stageAndSwapDirSafe()` with private sibling staging and backup rollback on swap failure.
 3. **Hardened Subprocess Execution (`RT-GATE-10`):** Child processes always execute with `shell: false` and a scrubbed environment (`scrubChildEnv` removing `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `GIT_SSH_COMMAND`, etc.). Windows `.cmd`/`.bat` shims resolve safely to contained Node scripts run through `process.execPath` with strict rejection of control characters, shell metacharacters, trailing dots/spaces, and `..` traversal.
 4. **Repository Hygiene & Portability Invariants:**
    - Zero absolute local filesystem paths (user-home or drive-root paths), zero local workspace names, and zero secrets in any tracked file.
    - Zero forbidden internal harness strings (`CLAUDE_PLUGIN_ROOT`, `hookSpecificOutput`) in any `skills/*/SKILL.md` or `agents/*.md` file.
-   - `hooks/hooks.json` MUST NOT exist (all Claude/Codex hook wiring lives solely in `hooks/claude-hooks.json`).
+   - `hooks/hooks.json` MUST NOT exist; Claude Code hook wiring lives in `hooks/claude-hooks.json` (`.claude-plugin/plugin.json`), Cursor hook wiring lives in `hooks/cursor-hooks.json` (`.cursor-plugin/plugin.json`), and `plugin.json`, `.codex-plugin/plugin.json`, and `.github/plugin/plugin.json` MUST NOT define a `"hooks"` key.
+   - `skills/plugin.json` MUST NOT exist (verified by `test/portable.test.js`); root `plugin.json` (`skills: "./skills"`, `agents: "./agents"`, no `hooks` key) is canonical.
 
 ---
 
-## 4. Exact 13-Persona `CREW_PIPELINE_ORDER` & Ensemble Coexistence
+## 4. Standby Activation, §4.5 Dynamic Registry & Ensemble Coexistence
 
-To eliminate leader-election split-brain across all 13 Crew Universe personas, `hooks/ensemble.js` locks the exact canonical pipeline order from [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md):
+### 4.1 Standalone Silent Standby Activation (`hooks/activation.js`)
+
+In standalone mode, RedLine defaults to **silent standby** (**0 bytes** emitted on `SessionStart`, ordinary prompts, generic utility/sibling subagents, and `PreToolUse` guard) until explicitly activated via:
+
+1. **One-Shot Task:** `/redline <prompt>` (or `/jules <prompt>`) activates RedLine and its guard for that single turn only; the next ordinary prompt returns to standby.
+2. **Single-Persona Session Enable:** `/redline on|enable|lite|full|paranoid` keeps RedLine active for the session (disable with `/redline off`).
+3. **Whole-Crew Relevance-Gated Mode:** `/crew on|enable|lite|full|paranoid` activates lazy relevance-gated loading across installed Crew personas (hydrating each persona once when a prompt matches its domain; disable with `/crew off`).
+4. **Explicit Environment Opt-In:** `CREW_ACTIVE_PERSONA=redline`, `CREW_SOLO_PERSONA=redline`, `CREW_ENABLED=1`, `CREW_EAGER_LOAD=1`, `REDLINE_LEVEL=lite|full|paranoid|ultra`, or `REDLINE_AUTO_ACTIVATE=1`.
+
+### 4.2 Canonical 13-Persona Fallback Order, §4.5 Dynamic Registry & Layer 2 Scoping (`hooks/ensemble.js`)
+
+To eliminate leader-election split-brain across the 13 core Crew Universe personas and any dynamically registered 14th+ personas, `hooks/ensemble.js` locks the canonical 13-persona fallback order (`headhoncho:10` .. `dealmaker:130`) from [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md):
 
 ```js
 const CREW_PIPELINE_ORDER = [
@@ -145,14 +202,17 @@ const CREW_PIPELINE_ORDER = [
 ];
 ```
 
-- **Peer Discovery:** `detectCrewEnsemble('redline', cwd, env)` inspects installed harnesses and repo-local `.<persona>.json` stores across all 13 personas, honoring `CREW_SOLO_PERSONA=redline` to force solo mode.
-- **Deterministic Leader Election:** The earliest detected persona in `CREW_PIPELINE_ORDER` becomes `leaderId` (`isEnsembleLeader === true`). Only the ensemble leader injects the `[13-Persona Crew Ensemble Active: ...]` banner and peer summary block, and `formatEnsembleRules` adapts `End every reply with ...` so only the domain-owning persona prints its 3-line footer.
+- **§4.5 Dynamic Persona Discovery (`$CREW_CONFIG_DIR/registry/personas/*.json`):** `loadRegisteredPersonas(env)` reads drop-in persona descriptors and merges them with the built-in 13-persona fallback map, sorting deterministically by `(pipelinePriority ASC, id ASC)`. On load, `readSafeDescriptorFile` and `validatePersonaDescriptor` enforce anti-hijack invariants:
+  - Rejects symlinks (`lstatSync` + `O_NOFOLLOW`), non-regular files, files `> 32,768` bytes, NUL bytes, secrets/URLs/local paths (including escaped/Base64 variants), invalid JSON, prototype-pollution keys (`__proto__`, `constructor`, `prototype`), invalid IDs (`^[a-z][a-z0-9-]{1,47}$`), reserved IDs (`crew`, `ai-audit`, `rainmaker-inbox`, `git`, `env`), and any `storeFile !== "." + id + ".json"`.
+  - Clamps any non-core/unsigned descriptor (`kind !== "universal"` or `id` outside the 13 official core IDs) whose `pipelinePriority < 200` to `200`, and prevents core personas from lowering priority below canonical rank.
+- **Layer 2 (`<1 ms`) Runtime Harness Scoping (`detectHarness`):** Pure environment inspection (zero filesystem reads, zero subprocesses) detects the active harness (`CREW_HARNESS` override or harness env markers for all 9 harnesses + `crew`). When running inside a detected harness whose root exists (or when `CREW_HARNESS` is explicitly set), `detectCrewEnsemble('redline', cwd, env)` scans only that harness's config/plugin directory plus workspace `.<persona>.json` stores and `$CREW_CONFIG_DIR/registry/personas/` rather than stat'ing all 9 harnesses. Honors `CREW_SOLO_PERSONA=redline` to force solo mode.
+- **Deterministic Leader Election:** The earliest detected persona in the merged `peerOrder` becomes `leaderId` (`isEnsembleLeader === true`). Only the ensemble leader injects the ensemble banner and peer summary block, and `formatEnsembleRules` adapts `End every reply with ...` so only the domain-owning persona prints its 3-line footer.
 
 ---
 
 ## 5. Single-Owner Compliance Store (`.redline.json`) Schema
 
-`RedLine` is the **sole writer** of `.redline.json`. Sibling Crew personas and worker subagents (`REDLINE_ROLE=worker` or `CREW_ACTIVE_PERSONA !== 'redline'`) may read `.redline.json` but are blocked by `hooks/guard.js` from mutating it.
+`RedLine` is the **sole writer** of `.redline.json`. Sibling Crew personas and worker subagents (`REDLINE_ROLE=worker` or `CREW_ACTIVE_PERSONA` set to another persona) may read `.redline.json` but are blocked by `hooks/guard.js` from mutating it. Conversely, `hooks/guard.js` unconditionally blocks mutations to all 12 core sibling `.<peer>.json` stores plus any dynamically registered 14th+ persona stores resolved via `resolveSiblingStoreFiles(env)` (even when `CREW_ACTIVE_PERSONA` is unset).
 
 ### 5.1 Canonical Schema
 
@@ -259,16 +319,16 @@ Every JSONL line across Tier 1, Tier 2, and Tier 3 MUST satisfy `Buffer.byteLeng
 
 ### 7.2 Lock-Free Shared Intake Queue (`.rainmaker-inbox.jsonl`)
 
-- Compliance blockers (`policy-breach`, `license-trap`, `regulatory-gap`, `platform-rejection`) append via single atomic `fs.appendFileSync` calls with `Buffer.byteLength(line, 'utf8') < 4096` and LF-only (`\n`, zero `\r`).
+- Compliance blockers (`policy-breach`, `license-trap`, `regulatory-gap`, `platform-rejection`) append via `appendFileSafe()` from `lib/fs-safe.js` (`O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW` + `fstatSync` regular-file verification + `fsyncSync`) with `Buffer.byteLength(line, 'utf8') < 4096` and LF-only (`\n`, zero `\r`).
 - Domain Floor `BLOCK`/`CRITICAL` hazards set `isSafeGateFailure: true` so RainMaker promotes them directly to `P0-MUST-FIX` without ROI cutline debate.
 - Only `RainMaker` (`Value Val`) drains or mutates `.rainmaker.json`.
 
 ### 7.3 Read-Only `.ai-audit/` VIBES & `.crew.json` Guard Protection (`hooks/guard.js`)
 
 - Immutable **VIBES** artifacts under `.ai-audit/` (`manifest.json`, `annotations.jsonl`, `audit.db*`, `.session_state.json`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`) and **`.crew.json`** are strictly **read-only**.
-- `hooks/guard.js` normalizes POSIX paths to defeat `..` traversal and denies `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, and destructive/mutating `Bash` commands targeting `.ai-audit/` or `.crew.json`.
+- `hooks/guard.js` covers cross-harness file tools (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `write_file`, `edit_file`, `create_file`, `search_replace`, `apply_patch`, `patch_file`) and shell tools (`Bash`, `shell`, `run_command`, `run_terminal_command`, `terminal`, `exec_command`, `shell_command`), normalizes POSIX paths to defeat `..` traversal, and enforces symlink closure via `fs.realpathSync` (with nearest-ancestor fallback) plus `ln`/`ln -s` source argument inspection (`EL-01`) so writes or links targeting `.ai-audit/` or `.crew.json` are denied.
 - `hooks/ledger.js` exposes `readVibesSummary(root)` strictly read-only for verification provenance without ever creating or writing `.ai-audit/`.
-- `hooks/guard.js` additionally enforces single-owner isolation across `.redline.json` and all 12 sibling `.<peer>.json` stores, blocks hardcoded secrets/live keys, blocks formal legal-counsel/certification overclaims, enforces the `$CREW_CONFIG_DIR` Enclave Wall and Anti-Memory-Poisoning Gate, and in `paranoid` mode blocks unapproved viral copyleft additions and unsafe shell/TLS bypasses.
+- `hooks/guard.js` additionally enforces unconditional single-owner sibling isolation across all 12 core + dynamically registered 14th+ persona stores via `resolveSiblingStoreFiles(env)` (and `.redline.json` owner isolation), blocks hardcoded secrets/live keys, blocks formal legal-counsel/certification overclaims, enforces the `$CREW_CONFIG_DIR` Enclave Wall and Anti-Memory-Poisoning Gate, and enforces `GENERIC_SECRET`, `UNSAFE_SHELL` (piped `curl|sh`, disabled TLS, `chmod 777`, `git --no-verify`), and `UNSAFE_CODE` (disabled TLS verification) at **default `full` level** (`EL-04`). Unapproved viral copyleft license additions in `package.json`/`.redline.json` (without `reviewOverride`) are gated on `paranoid` mode or `REDLINE_STRICT_LICENSES=1`.
 
 ---
 
@@ -291,27 +351,31 @@ Every JSONL line across Tier 1, Tier 2, and Tier 3 MUST satisfy `Buffer.byteLeng
 
 ---
 
-## 10. 8-Harness Portability Matrix & Installer Contract
+## 10. 9-Harness Portability Matrix & Installer Contract
 
 | # | Harness | Required Manifests / Adapters | Hook & Binding Invariants |
 | :-: | :--- | :--- | :--- |
-| 1 | **Claude Code** | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/claude-hooks.json` | `hooks: ["./hooks/claude-hooks.json"]`; `hooks/hooks.json` MUST NOT exist |
-| 2 | **OpenAI Codex** | `.codex-plugin/plugin.json` | `skills: "./skills/"`, `hooks: "./hooks/claude-hooks.json"` |
-| 3 | **GitHub Copilot CLI** | `.github/plugin/plugin.json`, `.github/copilot-instructions.md` | `skills: "skills/"`; **MUST NOT** contain a `hooks` key |
-| 4 | **Grok CLI** | `.grok-plugin/marketplace.json` | `plugins[0].source: "./skills"`; TOML merge validates `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` |
-| 5 | **Antigravity CLI** | `plugin.json`, `skills/plugin.json` | `skills: "./skills"` and `skills: "."`; **MUST NOT** contain a `hooks` key |
-| 6 | **Gemini CLI** | `gemini-extension.json` | `contextFileName: "AGENTS.md"` |
-| 7 | **Pi / Oh My Pi** | `pi-extension/package.json`, `pi-extension/index.js` | `"type": "module"`, ESM default export `registerRedlinePi(host)` + named `parseRedlineCommand` |
-| 8 | **OpenCode / Kilo Code** | `.opencode/plugins/redline.mjs` | ESM default export `{ id: 'redline', setup(hostCtx), server() }` |
+| 1 | **Claude Code** (`claude`) | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/claude-hooks.json` | `hooks: ["./hooks/claude-hooks.json"]`; `hooks/hooks.json` MUST NOT exist |
+| 2 | **OpenAI Codex** (`codex`) | `.codex-plugin/plugin.json`, `skills/*/agents/openai.yaml`, `scripts/codex-config.js` | `skills: "./skills/"`; **MUST NOT** contain a `hooks` key (Codex `plugin_hooks` removed); `scripts/codex-config.js` migrates legacy `config.toml` safely via `codex app-server` |
+| 3 | **GitHub Copilot CLI** (`copilot`) | `.github/plugin/plugin.json`, `.github/copilot-instructions.md` | `skills: "skills/"`; **MUST NOT** contain a `hooks` key |
+| 4 | **Grok CLI** (`grok`) | `.grok-plugin/marketplace.json` | `plugins[0].source: "./"`; TOML merge validates `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` |
+| 5 | **Antigravity CLI** (`antigravity`) | `plugin.json`, `scripts/antigravity-mode.js` | Root `plugin.json` (`skills: "./skills"`, `agents: "./agents"`); **MUST NOT** contain a `hooks` key; `skills/plugin.json` MUST NOT exist; `scripts/antigravity-mode.js` manages default 1× `skills` mode (`agents/` → `agents.disabled/`, strips dangling `"agents"` from `plugin.json` & `.cursor-plugin/plugin.json`) vs reversible 4× `agents` mode |
+| 6 | **Gemini CLI** (`gemini`) | `gemini-extension.json` | `contextFileName: "AGENTS.md"` |
+| 7 | **Pi / Oh My Pi** (`pi`) | `pi-extension/package.json`, `pi-extension/index.js` | `"type": "module"`, ESM default export `registerRedlinePi(host)` + named `parseRedlineCommand` |
+| 8 | **OpenCode / Kilo Code** (`opencode`) | `.opencode/plugins/redline.mjs` | ESM default export `{ id: 'redline', setup(hostCtx), server() }` |
+| 9 | **Cursor** (`cursor`) | `.cursor-plugin/plugin.json`, `.cursor-plugin/marketplace.json`, `rules/redline.mdc`, `hooks/cursor-hooks.json`, `hooks/cursor-adapter.js`, `scripts/cursor-sync.js` | `hooks: "./hooks/cursor-hooks.json"`, `rules: "./rules"`, `skills: "./skills"`, `agents: "./agents"`; `scripts/cursor-sync.js` merges `~/.cursor/hooks.json` idempotently without clobbering sibling personas |
 
-`scripts/install-all.js` (`bin: redline-sync`) auto-discovers all 8 harnesses cross-platform, supports `--dry-run`, `--check`, `--json`, and `--no-pull`, merges peer-safe configs without clobbering sibling Crew plugins, enforces `RT-GATE-10` (`shell: false` + safe `.cmd` shim resolution), and prunes superseded cache versions across Claude Code, OpenAI Codex, and Grok CLI.
+`scripts/install-all.js` (`bin: redline-sync`) auto-discovers all 9 harnesses cross-platform and supports:
+
+- **Flags & Defaults:** `--dry-run`, `--check`, `--json`, `--pull` *(OFF by default — explicit opt-in guarded fast-forward pull)* / `--no-pull`, `--harness <id[,id...]>` / `--harnesses` *(repeatable or CSV selective targeting across `claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor`)*, `--antigravity-mode=<skills|agents>` (`--antigravity-skills` / `--antigravity-agents`, default 1× `skills`), `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize`, and `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` *(persisted via `hooks/tooling.js`)*.
+- **Hardening, Migration & Registry Publication:** Enforces `RT-GATE-10` (`shell: false`, scrubbed env, safe Windows `.cmd` shim containment), uses `lib/fs-safe.js` `O_NOFOLLOW` staged atomic directory swaps, runs `scripts/codex-config.js` when migrating legacy Codex `config.toml`, merges peer-safe configs without clobbering sibling Crew plugins, prunes superseded cache versions across Claude Code, OpenAI Codex, and Grok CLI, and atomically publishes RedLine's §4.5 presence descriptor to `$CREW_CONFIG_DIR/registry/personas/redline.json` plus a `< 4096`B LF-only event line in `$CREW_CONFIG_DIR/registry/presence.jsonl` (zero writes on `--dry-run`).
 
 ---
 
 ## 11. Verification Acceptance Criteria
 
-1. **Manifest & ESM Parity:** All JSON manifests parse cleanly, match the exact shared pitch verbatim, respect the `hooks`-key exclusions, and both `.opencode/plugins/redline.mjs` and `pi-extension/index.js` load via dynamic `import()`.
+1. **Manifest & ESM Parity:** All 9 harness JSON manifests parse cleanly, match the exact shared pitch verbatim, respect the `hooks`-key and forbidden-file (`hooks/hooks.json`, `skills/plugin.json`) exclusions, and both `.opencode/plugins/redline.mjs` and `pi-extension/index.js` load via dynamic `import()`.
 2. **Ruleset & Skill Integrity:** `AGENTS.md` and `skills/redline/SKILL.md` (after YAML frontmatter) are byte-for-byte identical, `<= 110` lines, frame every finding as pre-flight risk readiness (never formal legal counsel), and contain zero forbidden harness strings or local paths.
 3. **Deterministic Compliance Core:** `hooks/scanner.js` accurately evaluates compound SPDX `AND` vs `OR` expressions, catches viral copyleft traps & missing attribution notices, detects undocumented telemetry/AI SDK drift against policy docs, flags GDPR/Stripe/App Store pre-flight gaps, and stays within Zero-Noise token caps.
-4. **Security & Isolation Proofs (`npm test`):** `test/hooks.test.js`, `test/memory.test.js`, and `test/portable.test.js` exit `0` with 100% passing assertions covering exact 13-persona `CREW_PIPELINE_ORDER`, `.ai-audit/` & `.crew.json` read-only protection (including `..` traversal), single-owner store isolation, `< 4096`B LF-only `.rainmaker-inbox.jsonl`, Hard Compliance Compartment Wall (`cmmc`/`finsec`/`hipaa`), Memory Write Authority anti-poisoning, GRPO enclave isolation, token-budget ceilings, and `RT-GATE-10` installer hardening.
+4. **Security & Isolation Proofs (`npm test` — 11 test files, 81 tests):** `test/activation.test.js`, `test/antigravity-mode.test.js`, `test/assets-xml.test.js`, `test/codex-marketplace.test.js`, `test/cursor.test.js`, `test/fs-safe.test.js`, `test/graph-navigation.test.js`, `test/hooks.test.js`, `test/installer-hardening.test.js`, `test/memory.test.js`, and `test/portable.test.js` exit `0` with 100% passing assertions covering standalone silent standby activation, Antigravity 1×/4× mode switching, `lib/fs-safe.js` `O_NOFOLLOW` primitives, §4.5 dynamic persona registry & Layer 2 harness scoping, `.ai-audit/` & `.crew.json` read-only protection (including `..` traversal and `EL-01` symlink closure), unconditional single-owner sibling store isolation, default-`full` `EL-04` secret/unsafe-shell/TLS blocking, `< 4096`B LF-only `.rainmaker-inbox.jsonl`, Hard Compliance Compartment Wall (`cmmc`/`finsec`/`hipaa`), Memory Write Authority anti-poisoning, GRPO enclave isolation, token-budget ceilings, tooling policy (`hooks/tooling.js`), Cursor/Codex sync, and `RT-GATE-10` installer hardening.
 5. **Visual Assets & Clean Dry-Run:** Every vendored SVG, PNG (`\x89PNG`), ICO, and ICNS asset in `assets/` and `favicon.ico` exists and is non-empty; `node scripts/install-all.js --dry-run --json --no-pull` exits `0` with valid JSON; repo-wide scans confirm zero secrets and zero local filesystem paths.
