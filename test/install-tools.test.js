@@ -1,0 +1,436 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const installer = require('../scripts/install-tools');
+const { FRAMING } = require('../hooks/lib');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'install-tools.js');
+
+function makeTempDir(prefix = 'redline-install-tools-') {
+  return fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
+}
+
+function makeFakeExecutable(dir, name, content = '#!/bin/sh\nexit 0\n') {
+  const full = path.join(dir, name);
+  fs.writeFileSync(full, content, { mode: 0o755 });
+  try {
+    fs.chmodSync(full, 0o755);
+  } catch {
+    // ignore on platforms without POSIX chmod
+  }
+  return full;
+}
+
+function runCli(args, envOverrides = {}) {
+  return spawnSync(process.execPath, [SCRIPT_PATH, ...args], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      ...envOverrides,
+    },
+    encoding: 'utf8',
+    shell: false,
+    timeout: 15000,
+  });
+}
+
+// ============================================================================
+// 1. --check --json and --dry-run --json across darwin, linux, win32
+// ============================================================================
+
+test('buildInstallPlan + executeInstallPlan dry-run across darwin, linux, and win32 never invokes spawnFn', () => {
+  const platformManagers = {
+    darwin: { brew: '/opt/homebrew/bin/brew', uv: '/opt/homebrew/bin/uv' },
+    linux: { brew: '/home/linuxbrew/.linuxbrew/bin/brew', cargo: '/usr/bin/cargo', uv: '/usr/bin/uv' },
+    win32: { winget: 'C:\\Windows\\System32\\winget.exe', cargo: 'C:\\cargo\\cargo.exe', uv: 'C:\\uv\\uv.exe' },
+  };
+
+  for (const [platform, managers] of Object.entries(platformManagers)) {
+    const plan = installer.buildInstallPlan({
+      platform,
+      managers,
+      categories: ['all'],
+      skipDetectInstalled: true,
+      includeDefaultDirs: false,
+      env: { PATH: '' },
+    });
+
+    assert.equal(plan.platform, platform);
+    assert.equal(plan.framing, FRAMING);
+    assert.equal(plan.totalSelected, 5, `${platform}: expected all 5 tools selected`);
+    assert.equal(plan.toInstall, 5, `${platform}: every tool should resolve a manager`);
+
+    let spawnCalls = 0;
+    const report = installer.executeInstallPlan(plan, {
+      dryRun: true,
+      spawnFn: () => {
+        spawnCalls += 1;
+        throw new Error('dry-run must NEVER invoke spawnFn');
+      },
+    });
+
+    assert.equal(spawnCalls, 0, `${platform}: dry-run invoked spawnFn`);
+    assert.equal(report.dryRun, true);
+    assert.equal(report.framing, FRAMING);
+    assert.equal(report.summary.wouldInstall, 5);
+    assert.equal(report.summary.installed, 0);
+    assert.equal(report.summary.failed, 0);
+
+    const serialized = installer.formatCompactJson(report, installer.MAX_JSON_OUTPUT_BYTES);
+    assert.ok(
+      Buffer.byteLength(serialized, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES,
+      `${platform}: compact JSON exceeded 8 KiB`
+    );
+    const parsed = JSON.parse(serialized);
+    assert.equal(parsed.platform, platform);
+    assert.equal(parsed.dryRun, true);
+  }
+});
+
+test('CLI --check --json and --dry-run --json across darwin, linux, and win32 never execute package managers', (t) => {
+  const tmp = makeTempDir('rl-tools-cli-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const fakeBin = path.join(tmp, 'bin');
+  const fakeHome = path.join(tmp, 'home');
+  const sentinel = path.join(tmp, 'MUTATED_SENTINEL');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  fs.mkdirSync(fakeHome, { recursive: true });
+
+  // Place trap package manager scripts on PATH that would create a sentinel file if invoked.
+  const trapBody = `#!/bin/sh\necho "INVOKED" > "${sentinel}"\nexit 99\n`;
+  for (const mgr of ['brew', 'cargo', 'uv', 'pipx', 'python3', 'apt-get', 'dnf', 'pacman', 'sudo']) {
+    makeFakeExecutable(fakeBin, mgr, trapBody);
+  }
+
+  // Place win32 sentinel executables (extension .exe for win32 PATHEXT matching).
+  const winBin = path.join(tmp, 'winbin');
+  fs.mkdirSync(winBin, { recursive: true });
+  for (const mgr of ['winget.exe', 'scoop.exe', 'choco.exe', 'cargo.exe', 'uv.exe']) {
+    makeFakeExecutable(winBin, mgr, trapBody);
+  }
+
+  const cases = [
+    { platform: 'darwin', pathEnv: fakeBin },
+    { platform: 'linux', pathEnv: fakeBin },
+    { platform: 'win32', pathEnv: winBin },
+  ];
+
+  for (const { platform, pathEnv } of cases) {
+    const baseEnv = {
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      PATH: pathEnv,
+      PATHEXT: '.EXE;.CMD;.BAT',
+    };
+
+    const checkRes = runCli(['--check', '--platform', platform, '--json'], baseEnv);
+    assert.equal(checkRes.status, 0, `--check ${platform} stderr=${checkRes.stderr}`);
+    assert.ok(
+      Buffer.byteLength(checkRes.stdout, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES,
+      `--check ${platform} JSON exceeded 8 KiB`
+    );
+    const checkJson = JSON.parse(checkRes.stdout);
+    assert.equal(checkJson.platform, platform);
+    assert.equal(checkJson.dryRun, true);
+    assert.equal(checkJson.framing, FRAMING);
+    assert.equal(checkJson.summary.total, 5, '--check defaults to all 5 tools');
+
+    const dryRes = runCli(['--dry-run', '--category', 'core', '--platform', platform, '--json'], baseEnv);
+    assert.equal(dryRes.status, 0, `--dry-run ${platform} stderr=${dryRes.stderr}`);
+    assert.ok(
+      Buffer.byteLength(dryRes.stdout, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES,
+      `--dry-run ${platform} JSON exceeded 8 KiB`
+    );
+    const dryJson = JSON.parse(dryRes.stdout);
+    assert.equal(dryJson.platform, platform);
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.summary.total, 4, '--dry-run --category core selects 4 core tools');
+    assert.ok(
+      !dryJson.results.some((r) => r.id === 'scancode-toolkit'),
+      'core category must exclude optional scancode-toolkit'
+    );
+  }
+
+  assert.equal(
+    fs.existsSync(sentinel),
+    false,
+    'mutating trap package managers must NEVER be executed during --check or --dry-run'
+  );
+});
+
+test('executeInstallPlan enforces shell: false, argv arrays, scrubbed child env, and fail-fast semantics', () => {
+  const plan = installer.buildInstallPlan({
+    platform: 'darwin',
+    managers: { brew: '/opt/homebrew/bin/brew' },
+    tools: ['syft', 'trivy'],
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env: { PATH: '' },
+  });
+
+  const recorded = [];
+  const poisonedEnv = {
+    PATH: '/usr/bin:/bin',
+    HOME: '/tmp/fake-home',
+    NODE_OPTIONS: '--require /tmp/evil.js',
+    LD_PRELOAD: '/tmp/evil.so',
+    LD_LIBRARY_PATH: '/tmp/evil-lib',
+    DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+    DYLD_LIBRARY_PATH: '/tmp/evil-dyld',
+    BASH_ENV: '/tmp/evil.sh',
+    ENV: '/tmp/evil-sh.sh',
+    PROMPT_COMMAND: 'id',
+    GIT_SSH_COMMAND: 'evil-ssh',
+    GIT_EXEC_PATH: '/tmp/evil-git',
+    'BASH_FUNC_evil%%': '() { echo pwn; }',
+  };
+
+  const report = installer.executeInstallPlan(plan, {
+    dryRun: false,
+    failFast: true,
+    env: poisonedEnv,
+    spawnFn: (bin, args, opts) => {
+      recorded.push({ bin, args, opts });
+      return { status: 1, stderr: 'simulated failure', stdout: '' };
+    },
+  });
+
+  assert.equal(recorded.length, 1, 'failFast must stop after first failed install');
+  assert.equal(report.summary.failed, 1);
+  assert.equal(report.results[0].status, 'failed');
+  assert.equal(report.results[0].exitCode, 1);
+
+  const call = recorded[0];
+  assert.equal(call.bin, '/opt/homebrew/bin/brew');
+  assert.ok(Array.isArray(call.args));
+  assert.deepEqual(call.args, ['install', 'syft']);
+  assert.equal(call.opts.shell, false, 'spawnFn MUST receive shell: false');
+
+  for (const key of [
+    'NODE_OPTIONS',
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'BASH_ENV',
+    'ENV',
+    'PROMPT_COMMAND',
+    'GIT_SSH_COMMAND',
+    'GIT_EXEC_PATH',
+    'BASH_FUNC_evil%%',
+  ]) {
+    assert.equal(Object.prototype.hasOwnProperty.call(call.opts.env, key), false, `child env leaked ${key}`);
+  }
+  assert.equal(call.opts.env.PATH, '/usr/bin:/bin');
+  assert.equal(call.opts.env.HOME, '/tmp/fake-home');
+});
+
+// ============================================================================
+// 2. scrubChildEnv strips every dangerous execution / loader variable
+// ============================================================================
+
+test('scrubChildEnv strips all required loader, shell, Node, and Git injection variables (case-insensitive)', () => {
+  const requiredStripped = [
+    'NODE_OPTIONS',
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'BASH_ENV',
+    'ENV',
+    'PROMPT_COMMAND',
+    'GIT_SSH_COMMAND',
+    'GIT_EXEC_PATH',
+  ];
+
+  const dirty = {
+    PATH: '/usr/local/bin:/usr/bin',
+    HOME: '/tmp/user-home',
+    LANG: 'en_US.UTF-8',
+    SAFE_CUSTOM_VAR: 'keep-me',
+    node_options: '--inspect=0.0.0.0:9229',
+    ld_preload: '/tmp/lower.so',
+    'BASH_FUNC_foo%%': '() { true; }',
+  };
+  for (const k of requiredStripped) {
+    dirty[k] = `injected-${k}`;
+  }
+
+  const clean = installer.scrubChildEnv(dirty);
+
+  for (const k of requiredStripped) {
+    assert.equal(k in clean, false, `scrubChildEnv must strip ${k}`);
+  }
+  assert.equal('node_options' in clean, false, 'scrubChildEnv must strip lowercase node_options');
+  assert.equal('ld_preload' in clean, false, 'scrubChildEnv must strip lowercase ld_preload');
+  assert.equal('BASH_FUNC_foo%%' in clean, false, 'scrubChildEnv must strip BASH_FUNC_*');
+
+  assert.equal(clean.PATH, '/usr/local/bin:/usr/bin');
+  assert.equal(clean.HOME, '/tmp/user-home');
+  assert.equal(clean.LANG, 'en_US.UTF-8');
+  assert.equal(clean.SAFE_CUSTOM_VAR, 'keep-me');
+});
+
+// ============================================================================
+// 3. --no-sudo skips needsRoot recipes; unknown flags/categories/tools exit 2
+// ============================================================================
+
+test('--no-sudo skips needsRoot: true recipes cleanly on Linux (fallback to user-space or manual)', () => {
+  // Case A: only root package manager (pacman) + sudo available for syft -> --no-sudo skips cleanly
+  const withSudo = installer.resolveInstallCommand('syft', {
+    platform: 'linux',
+    managers: { pacman: '/usr/bin/pacman', sudo: '/usr/bin/sudo' },
+    noSudo: false,
+    isRoot: false,
+  });
+  assert.equal(withSudo.manager, 'pacman');
+  assert.equal(withSudo.binary, '/usr/bin/sudo');
+  assert.equal(withSudo.needsRoot, true);
+  assert.deepEqual(withSudo.args, ['/usr/bin/pacman', '-S', '--noconfirm', 'syft']);
+
+  const withoutSudo = installer.resolveInstallCommand('syft', {
+    platform: 'linux',
+    managers: { pacman: '/usr/bin/pacman', sudo: '/usr/bin/sudo' },
+    noSudo: true,
+    isRoot: false,
+  });
+  assert.equal(withoutSudo.manager, null);
+  assert.equal(withoutSudo.binary, null);
+  assert.equal(withoutSudo.needsRoot, false);
+  assert.match(withoutSudo.note, /--no-sudo/);
+
+  // Case B: trivy has only apt/dnf/pacman (all needsRoot: true) when brew is absent
+  const trivyNoSudo = installer.resolveInstallCommand('trivy', {
+    platform: 'linux',
+    managers: { apt: '/usr/bin/apt-get', dnf: '/usr/bin/dnf', pacman: '/usr/bin/pacman', sudo: '/usr/bin/sudo' },
+    noSudo: true,
+    isRoot: false,
+  });
+  assert.equal(trivyNoSudo.manager, null);
+  assert.equal(trivyNoSudo.binary, null);
+  assert.match(trivyNoSudo.note, /--no-sudo/);
+
+  // Case C: reuse has user-space uv/pipx alongside apt -> picks user-space without root
+  const reuseNoSudo = installer.resolveInstallCommand('reuse', {
+    platform: 'linux',
+    managers: { apt: '/usr/bin/apt-get', uv: '/usr/local/bin/uv', sudo: '/usr/bin/sudo' },
+    noSudo: true,
+    isRoot: false,
+  });
+  assert.equal(reuseNoSudo.manager, 'uv');
+  assert.equal(reuseNoSudo.needsRoot, false);
+  assert.equal(reuseNoSudo.binary, '/usr/local/bin/uv');
+});
+
+test('unknown --category, --tools, --platform, flags, and missing flag values fail closed with exit code 2', () => {
+  const invalidArgvCases = [
+    ['--category', 'bogus-cat'],
+    ['--category=not-a-category'],
+    ['--tools', 'nonexistent-tool'],
+    ['--tools=syft,evil-tool'],
+    ['--unknown-flag'],
+    ['--platform', 'solaris'],
+    ['--category'],
+    ['--tools'],
+    ['--platform'],
+    ['--category='],
+    ['--tools='],
+    ['--platform='],
+  ];
+
+  for (const argv of invalidArgvCases) {
+    const res = runCli(argv, { PATH: '' });
+    assert.equal(
+      res.status,
+      2,
+      `Expected exit code 2 for args [${argv.join(' ')}], got ${res.status} (stderr=${res.stderr})`
+    );
+    assert.match(res.stderr, /\[redline-install-tools\]/);
+  }
+
+  // Help flag exits 0
+  const helpRes = runCli(['--help'], { PATH: '' });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /RedLine Cross-Platform Local CLI Tool Installer/);
+});
+
+test('resolveWindowsSafeInvocation uses real sibling .ps1 but rejects symlinked sibling .ps1 via fs-safe', (t) => {
+  const tmp = makeTempDir('rl-win-shim-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const binDir = path.join(tmp, 'shims');
+  fs.mkdirSync(binDir, { recursive: true });
+
+  // Safe non-symlink sibling .ps1
+  const safeCmd = path.join(binDir, 'scoop.cmd');
+  const safePs1 = path.join(binDir, 'scoop.ps1');
+  fs.writeFileSync(safeCmd, '@echo off\n');
+  fs.writeFileSync(safePs1, 'Write-Output "safe"\n');
+
+  const safeInv = installer.resolveWindowsSafeInvocation(safeCmd, ['install', 'syft'], { PATH: '' }, { platform: 'win32' });
+  assert.ok(safeInv.args.includes('-File'), 'non-symlink sibling .ps1 should be invoked via -File');
+  assert.ok(safeInv.args.includes(safePs1));
+
+  // Adversarial symlinked sibling .ps1 pointing outside -> must NOT be followed
+  const outsidePs1 = path.join(tmp, 'evil.ps1');
+  fs.writeFileSync(outsidePs1, 'Write-Output "evil"\n');
+  const trapCmd = path.join(binDir, 'trap.cmd');
+  const trapPs1 = path.join(binDir, 'trap.ps1');
+  fs.writeFileSync(trapCmd, '@echo off\n');
+  fs.symlinkSync(outsidePs1, trapPs1);
+
+  const trapInv = installer.resolveWindowsSafeInvocation(trapCmd, ['install', 'syft'], { PATH: '' }, { platform: 'win32' });
+  assert.equal(trapInv.binary, trapCmd, 'symlinked .ps1 shim MUST NOT be followed');
+  assert.deepEqual(trapInv.args, ['install', 'syft']);
+});
+
+test('formatCompactJson strictly caps oversized reports at <= 8192 UTF-8 bytes with truncated: true', () => {
+  const hugeReport = {
+    framing: FRAMING,
+    platform: 'linux',
+    dryRun: true,
+    managers: ['brew'],
+    summary: { total: 200, alreadyInstalled: 0, installed: 0, wouldInstall: 200, failed: 0, manualRequired: 0 },
+    results: Array.from({ length: 200 }, (_, i) => ({
+      id: `tool-${i}`,
+      category: 'sbom',
+      optional: false,
+      installed: false,
+      status: 'would-install',
+      manager: 'brew',
+      command: `brew install tool-${i}`,
+      note: 'x'.repeat(200),
+      ok: true,
+    })),
+  };
+
+  const out = installer.formatCompactJson(hugeReport, installer.MAX_JSON_OUTPUT_BYTES);
+  assert.ok(Buffer.byteLength(out, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES);
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.truncated, true);
+  assert.equal(parsed.framing, FRAMING);
+});
+
+// ============================================================================
+// 4. Static security check on scripts/install-tools.js
+// ============================================================================
+
+test('static source check: scripts/install-tools.js has zero shell: true, zero curl|sh, zero wget|sh, zero execSync', () => {
+  const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
+
+  assert.equal(/shell\s*:\s*true/i.test(source), false, 'scripts/install-tools.js must NEVER set shell: true');
+  assert.equal(/curl\b[^\n]*\|\s*(?:ba|z|da)?sh\b/i.test(source), false, 'scripts/install-tools.js must NEVER pipe curl to sh');
+  assert.equal(/wget\b[^\n]*\|\s*(?:ba|z|da)?sh\b/i.test(source), false, 'scripts/install-tools.js must NEVER pipe wget to sh');
+  assert.equal(/\bexecSync\s*\(/.test(source), false, 'scripts/install-tools.js must NEVER call execSync');
+  assert.equal(/\bexec\s*\(/.test(source), false, 'scripts/install-tools.js must NEVER call child_process.exec');
+  assert.equal(/\/Users\//.test(source), false, 'scripts/install-tools.js must NEVER hardcode local home paths');
+  assert.ok(/shell\s*:\s*false/.test(source), 'scripts/install-tools.js must explicitly pass shell: false');
+});
