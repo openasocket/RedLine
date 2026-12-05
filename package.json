@@ -10,7 +10,8 @@
   },
   "pi": "./pi-extension/index.js",
   "bin": {
-    "redline-sync": "./scripts/install-all.js"
+    "redline-sync": "./scripts/install-all.js",
+    "redline-install-tools": "./scripts/install-tools.js"
   },
   "files": [
     "AGENTS.md",
@@ -38,6 +39,7 @@
     ".crew/sparks.example.yaml",
     ".crew/universe-links.json",
     "scripts/install-all.js",
+    "scripts/install-tools.js",
     "scripts/cursor-sync.js",
     "scripts/codex-config.js",
     "scripts/antigravity-mode.js",
@@ -47,6 +49,8 @@
     "test": "node --test test/*.test.js",
     "sync": "node scripts/install-all.js",
     "install:all": "node scripts/install-all.js",
+    "check:tools": "node scripts/install-tools.js --check",
+    "install:tools": "node scripts/install-tools.js",
     "assets": "node scripts/build-assets.mjs"
   }
 }
