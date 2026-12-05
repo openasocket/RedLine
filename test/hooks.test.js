@@ -199,7 +199,16 @@ test('hooks/ledger.js enforces censorship, framing, share off/on round-trip, <40
   try {
     const repo = path.join(tmp, 'repo');
     fs.mkdirSync(repo, { recursive: true });
-    execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore', shell: false });
+    execFileSync('git', ['init'], {
+      cwd: repo,
+      stdio: 'ignore',
+      shell: false,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: os.devNull,
+      },
+    });
 
     const env = makeIsolatedEnv(tmp);
 

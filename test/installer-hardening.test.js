@@ -647,12 +647,14 @@ test('Bug Class 7: autoPull defaults OFF, --pull enforces branch/origin/clean gu
   const gitBin = installer.findBinaryOnPath('git', process.env);
   if (gitBin) {
     const git = (cwd, args) =>
-      spawnSync(gitBin, args, {
+      spawnSync(gitBin, ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
         cwd,
         encoding: 'utf8',
         shell: false,
         env: {
           ...process.env,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: os.devNull,
           GIT_AUTHOR_NAME: 'Test',
           GIT_AUTHOR_EMAIL: 'test@example.com',
           GIT_COMMITTER_NAME: 'Test',

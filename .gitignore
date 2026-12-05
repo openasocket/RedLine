@@ -14,3 +14,7 @@ coverage/
 rustygraphify-out/
 .maestro/
 .crew/flashmob/
+.ai-audit/
+.agents/hooks.json
+.agents/mcp_config.json
+*.vibes-backup.json

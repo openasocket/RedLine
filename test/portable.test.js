@@ -133,6 +133,14 @@ test('9-harness manifests satisfy hook-key invariants, relative-path resolution,
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
   assert.ok(readme.includes(SHARED_PITCH), 'README.md must contain verbatim shared pitch');
   assert.ok(readme.includes('assets/logo-dark.svg') && readme.includes('assets/logo.svg'), 'README.md must embed adaptive light/dark logo');
+  assert.ok(
+    readme.includes(`version-v${pkg.version}-`) && readme.includes(`alt="Version v${pkg.version}"`),
+    `README.md version badge must match package.json version v${pkg.version}`
+  );
+  assert.ok(
+    readme.includes(`/ \`${pkg.version}\``),
+    `README.md Crew Interface table version must match package.json version ${pkg.version}`
+  );
 
   // Dynamic ESM import() of both pi-extension/index.js and .opencode/plugins/redline.mjs
   const piMod = await import(pathToFileURL(path.join(REPO_ROOT, 'pi-extension', 'index.js')).href);

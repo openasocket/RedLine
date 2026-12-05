@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "redline",
   "handle": "RedLine",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "kind": "universal",
   "squad": "ops",
   "pipelinePriority": 110,

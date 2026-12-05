@@ -1,6 +1,6 @@
 {
   "name": "redline",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.",
   "contextFileName": "AGENTS.md"
 }
