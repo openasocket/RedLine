@@ -35,6 +35,7 @@
     "rules/",
     "hooks/",
     "lib/",
+    "engine/",
     "templates/",
     ".crew/sparks.example.yaml",
     ".crew/universe-links.json",

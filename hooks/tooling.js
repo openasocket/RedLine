@@ -451,6 +451,7 @@ module.exports = {
   SAFE_WINDOWS_PATHEXT,
   normalizeToolingMode,
   isTruthyFlag,
+  resolveCrewConfigDir,
   resolveRedlineConfigPath,
   validatePromptFilePath,
   readLocalRedlineConfig,
