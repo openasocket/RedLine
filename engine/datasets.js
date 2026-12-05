@@ -108,6 +108,9 @@ const EXTRA_SCRUBBED_ENV_KEYS = Object.freeze([
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
 ]);
+const EXTRA_SCRUBBED_ENV_SET = Object.freeze(new Set(EXTRA_SCRUBBED_ENV_KEYS));
+const FORBIDDEN_OBJECT_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']));
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
 const SAFE_DATASET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -116,6 +119,7 @@ const CONTROL_CHAR_RE = /[\r\n\0]/;
 const WINDOWS_BATCH_EXT_RE = /\.(cmd|bat)$/i;
 const INLINE_SECRET_ASSIGN_RE =
   /(\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|bearer)\b\s*[:=]\s*["'`]?)([^\s"'`,;]{8,})(["'`]?)/gi;
+const BEARER_SPACE_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
 
 const ALLOWED_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.allowedSpdx.map((s) => s.toLowerCase()));
 const REVIEW_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.reviewRequiredSpdx.map((s) => s.toLowerCase()));
@@ -199,12 +203,13 @@ function isEnclaveMode(env = process.env, options = {}) {
 
 function buildEnclaveChildEnv(env = process.env) {
   const clean = scrubChildEnv(env || {});
-  for (const key of EXTRA_SCRUBBED_ENV_KEYS) {
-    delete clean[key];
-  }
   for (const key of Object.keys(clean)) {
     const upper = key.toUpperCase();
-    if (upper.startsWith('DYLD_') || upper.startsWith('LD_')) {
+    if (
+      EXTRA_SCRUBBED_ENV_SET.has(upper) ||
+      upper.startsWith('DYLD_') ||
+      upper.startsWith('LD_')
+    ) {
       delete clean[key];
     }
   }
@@ -243,6 +248,7 @@ function scrubString(value, maxLen = 200) {
   if (value === null || value === undefined) return '';
   let out = sanitizeText(String(value), Math.max(maxLen, 512));
   out = out.replace(INLINE_SECRET_ASSIGN_RE, '$1[redacted]$3');
+  out = out.replace(BEARER_SPACE_RE, '$1[redacted]');
   // Catch base64-encoded or escaped sensitive tokens detected by ledger.findSensitiveMatch.
   if (findSensitiveMatch(out)) {
     out = out
@@ -266,8 +272,9 @@ function scrubValue(value, depth = 0) {
   if (isPlainObject(value)) {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
       const cleanKey = scrubString(k, 80);
-      if (!cleanKey) continue;
+      if (!cleanKey || FORBIDDEN_OBJECT_KEYS.has(cleanKey)) continue;
       out[cleanKey] = scrubValue(v, depth + 1);
     }
     return out;
@@ -372,7 +379,7 @@ function normalizeDomain(rawDomain, { required = false } = {}) {
     return null;
   }
   const key = String(rawDomain).trim().toLowerCase();
-  const mapped = DOMAIN_ALIASES[key];
+  const mapped = hasOwn(DOMAIN_ALIASES, key) ? DOMAIN_ALIASES[key] : null;
   if (!mapped || !COMPLIANCE_DOMAIN_SET.has(mapped)) {
     throw makeSafeError(
       'DATASET_INVALID_DOMAIN',
@@ -923,7 +930,9 @@ function normalizeRubricEntry(raw, fallbackDomain = null, index = 0) {
   if (!isPlainObject(raw)) return null;
   const domainRaw = raw.domain || raw.d || fallbackDomain;
   const domainKey = String(domainRaw || '').trim().toLowerCase();
-  const domain = DOMAIN_ALIASES[domainKey] || (COMPLIANCE_DOMAIN_SET.has(domainKey) ? domainKey : null);
+  const domain = hasOwn(DOMAIN_ALIASES, domainKey)
+    ? DOMAIN_ALIASES[domainKey]
+    : (COMPLIANCE_DOMAIN_SET.has(domainKey) ? domainKey : null);
   if (!domain) return null;
 
   const id = scrubString(raw.id || `${domain.toUpperCase()}-${String(index + 1).padStart(2, '0')}`, 32);
@@ -1008,7 +1017,8 @@ function parseComplianceRubricsBundle(bundle) {
 
     const domainMap = isPlainObject(parsed.domains) ? parsed.domains : parsed;
     for (const [k, v] of Object.entries(domainMap)) {
-      const mapped = DOMAIN_ALIASES[String(k).trim().toLowerCase()];
+      const kLow = String(k).trim().toLowerCase();
+      const mapped = hasOwn(DOMAIN_ALIASES, kLow) ? DOMAIN_ALIASES[kLow] : null;
       if (!mapped) continue;
       if (Array.isArray(v)) {
         for (const item of v) pushEntry(item, mapped);
@@ -1087,21 +1097,27 @@ function delegateCrewDatasetsQuery(datasetId, queryOpts = {}, options = {}) {
     return null;
   }
   if (!isPlainObject(parsed)) return null;
+  if (parsed.ok === false || parsed.status === 'error') return null;
 
   const rawResults = Array.isArray(parsed.results)
     ? parsed.results
-    : (Array.isArray(parsed.matches) ? parsed.matches : (Array.isArray(parsed.items) ? parsed.items : []));
+    : (Array.isArray(parsed.matches) ? parsed.matches : (Array.isArray(parsed.items) ? parsed.items : null));
+  if (!rawResults) return null;
+
   const scrubbedResults = rawResults.map((item) => scrubValue(item));
   const totalMatches = typeof parsed.totalMatches === 'number' && Number.isFinite(parsed.totalMatches)
     ? Math.max(scrubbedResults.length, parsed.totalMatches)
     : scrubbedResults.length;
+  const delegatedStatus = parsed.status === 'verified'
+    ? 'verified'
+    : (parsed.status === 'fallback' ? 'fallback' : 'delegated');
 
   return {
     ok: true,
     framing: FRAMING,
     dataset: safeId,
     source: 'crew-cli',
-    status: 'verified',
+    status: delegatedStatus,
     enclave: true,
     version: parsed.version ? scrubString(parsed.version, 64) : 'crew-cli',
     totalMatches,
@@ -1114,6 +1130,20 @@ function delegateCrewDatasetsQuery(datasetId, queryOpts = {}, options = {}) {
 // ---------------------------------------------------------------------------
 // Strict <= 8 KiB output budgeting + truncation metadata
 // ---------------------------------------------------------------------------
+
+function clampUtf8(str, maxBytes) {
+  if (typeof str !== 'string') return '';
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let out = '';
+  let used = 0;
+  for (const ch of str) {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (used + b > maxBytes) break;
+    out += ch;
+    used += b;
+  }
+  return out;
+}
 
 function enforceOutputBudget(payload, maxBytes = MAX_QUERY_OUTPUT_BYTES) {
   const budget = Math.max(512, Number(maxBytes) || MAX_QUERY_OUTPUT_BYTES);
@@ -1156,20 +1186,52 @@ function enforceOutputBudget(payload, maxBytes = MAX_QUERY_OUTPUT_BYTES) {
     if (best) return best;
   }
 
-  // Guaranteed minimal under-budget fallback envelope.
+  // Guaranteed minimal under-budget fallback envelope (preserving error state & strict UTF-8 byte cap).
+  const isFailure = scrubbed.ok === false;
   const minimal = {
-    ok: scrubbed.ok !== false,
+    ok: !isFailure,
     framing: FRAMING,
-    dataset: scrubbed.dataset || null,
-    source: scrubbed.source || 'builtin-fallback',
-    status: scrubbed.status || 'ok',
+    dataset: typeof scrubbed.dataset === 'string' ? clampUtf8(scrubbed.dataset, 48) : null,
+    source: clampUtf8(
+      typeof scrubbed.source === 'string' && scrubbed.source
+        ? scrubbed.source
+        : (isFailure ? 'failed-closed' : 'builtin-fallback'),
+      32
+    ),
+    status: clampUtf8(
+      typeof scrubbed.status === 'string' && scrubbed.status
+        ? scrubbed.status
+        : (isFailure ? 'error' : 'ok'),
+      24
+    ),
     enclave: scrubbed.enclave !== false,
     truncated: true,
+    ...(isFailure && typeof scrubbed.errorCode === 'string'
+      ? { errorCode: clampUtf8(scrubbed.errorCode, 40) }
+      : {}),
+    ...(isFailure && typeof scrubbed.error === 'string'
+      ? { error: clampUtf8(scrubbed.error, 96) }
+      : {}),
     totalMatches: typeof scrubbed.totalMatches === 'number' ? scrubbed.totalMatches : 0,
     returnedCount: 0,
     results: [],
   };
-  const minJson = JSON.stringify(minimal);
+  let minJson = JSON.stringify(minimal);
+  if (Buffer.byteLength(minJson, 'utf8') > budget) {
+    if (minimal.error) minimal.error = clampUtf8(minimal.error, 32);
+    if (minimal.dataset) minimal.dataset = clampUtf8(minimal.dataset, 24);
+    minJson = JSON.stringify(minimal);
+  }
+  if (Buffer.byteLength(minJson, 'utf8') > budget) {
+    const bare = {
+      ok: !isFailure,
+      framing: FRAMING,
+      truncated: true,
+      ...(isFailure && minimal.errorCode ? { errorCode: minimal.errorCode } : {}),
+    };
+    const bareJson = JSON.stringify(bare);
+    return { payload: bare, json: bareJson, bytes: Buffer.byteLength(bareJson, 'utf8') };
+  }
   return { payload: minimal, json: minJson, bytes: Buffer.byteLength(minJson, 'utf8') };
 }
 
@@ -1236,7 +1298,9 @@ function getDatasetsStatus(options = {}) {
     }
   }
 
-  const crewCliAvailable = Boolean(findExecutableOnPath('crew', env, options.platform || process.platform));
+  const platform = options.platform || process.platform;
+  const crewBin = findExecutableOnPath('crew', env, platform);
+  const crewCliAvailable = Boolean(crewBin && !(platform === 'win32' && WINDOWS_BATCH_EXT_RE.test(crewBin)));
   const payload = {
     ok: allOk,
     framing: FRAMING,
@@ -1255,24 +1319,6 @@ function querySpdxOsadl(queryOpts = {}, options = {}) {
   const enclave = isEnclaveMode(env, options);
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, Number(queryOpts.limit) || DEFAULT_QUERY_LIMIT));
 
-  // Verify local store first so tamper/symlinks ALWAYS fail closed.
-  const bundle = loadVerifiedDatasetBundle('spdx-osadl-licenses', { env, homeDir });
-  let index;
-  if (bundle.status === 'verified') {
-    index = parseSpdxOsadlBundle(bundle);
-  } else {
-    if (options.useCrewCli !== false) {
-      const delegated = delegateCrewDatasetsQuery('spdx-osadl-licenses', {
-        query: queryOpts.query,
-        limit,
-      }, { env, platform: options.platform, spawnFn: options.spawnFn, crewBin: options.crewBin });
-      if (delegated) {
-        return enforceOutputBudget(delegated, options.maxBytes || MAX_QUERY_OUTPUT_BYTES).payload;
-      }
-    }
-    index = buildSpdxOsadlIndexFromFallback();
-  }
-
   const rawQuery = typeof queryOpts.query === 'string' ? queryOpts.query.trim() : '';
   let inbound = typeof queryOpts.inbound === 'string' ? queryOpts.inbound.trim() : '';
   let outbound = typeof queryOpts.outbound === 'string' ? queryOpts.outbound.trim() : '';
@@ -1288,6 +1334,26 @@ function querySpdxOsadl(queryOpts = {}, options = {}) {
 
   const catFilter = typeof queryOpts.category === 'string' ? queryOpts.category.trim().toLowerCase() : '';
   const tierFilter = typeof queryOpts.policyTier === 'string' ? queryOpts.policyTier.trim().toLowerCase() : '';
+
+  // Verify local store first so tamper/symlinks ALWAYS fail closed.
+  const bundle = loadVerifiedDatasetBundle('spdx-osadl-licenses', { env, homeDir });
+  let index;
+  if (bundle.status === 'verified') {
+    index = parseSpdxOsadlBundle(bundle);
+  } else {
+    // Only delegate to `crew datasets query` when no locally-evaluated filters/compat lookups would be dropped.
+    const canDelegate = options.useCrewCli !== false && !inbound && !outbound && !catFilter && !tierFilter;
+    if (canDelegate) {
+      const delegated = delegateCrewDatasetsQuery('spdx-osadl-licenses', {
+        query: queryOpts.query,
+        limit,
+      }, { env, platform: options.platform, spawnFn: options.spawnFn, crewBin: options.crewBin });
+      if (delegated) {
+        return enforceOutputBudget(delegated, options.maxBytes || MAX_QUERY_OUTPUT_BYTES).payload;
+      }
+    }
+    index = buildSpdxOsadlIndexFromFallback();
+  }
   const qLower = searchQuery.toLowerCase();
 
   const scored = [];
@@ -1353,13 +1419,20 @@ function queryComplianceRubrics(queryOpts = {}, options = {}) {
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, Number(queryOpts.limit) || DEFAULT_QUERY_LIMIT));
   const domain = normalizeDomain(queryOpts.domain);
 
+  const rawQuery = typeof queryOpts.query === 'string' ? queryOpts.query.trim() : '';
+  const qLower = rawQuery.toLowerCase();
+  const sevFilter = typeof queryOpts.severity === 'string' && queryOpts.severity.trim()
+    ? normalizeSeverity(queryOpts.severity)
+    : null;
+
   // Verify local store first so tamper/symlinks ALWAYS fail closed.
   const bundle = loadVerifiedDatasetBundle('compliance-rubrics', { env, homeDir });
   let index;
   if (bundle.status === 'verified') {
     index = parseComplianceRubricsBundle(bundle);
   } else {
-    if (options.useCrewCli !== false) {
+    // Only delegate when no locally-evaluated severity filter would be silently dropped.
+    if (options.useCrewCli !== false && !sevFilter) {
       const delegated = delegateCrewDatasetsQuery('compliance-rubrics', {
         query: queryOpts.query,
         domain,
@@ -1371,12 +1444,6 @@ function queryComplianceRubrics(queryOpts = {}, options = {}) {
     }
     index = buildComplianceRubricsIndexFromFallback();
   }
-
-  const rawQuery = typeof queryOpts.query === 'string' ? queryOpts.query.trim() : '';
-  const qLower = rawQuery.toLowerCase();
-  const sevFilter = typeof queryOpts.severity === 'string' && queryOpts.severity.trim()
-    ? normalizeSeverity(queryOpts.severity)
-    : null;
 
   const matched = index.rubrics.filter((r) => {
     if (domain && r.domain !== domain) return false;
@@ -1498,12 +1565,16 @@ function parseCliArgs(argv = []) {
       opts.inbound = requireFlagValue(argv, i, '--inbound');
       i += 1;
     } else if (a.startsWith('--inbound=')) {
-      opts.inbound = a.slice('--inbound='.length).trim();
+      const val = a.slice('--inbound='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --inbound');
+      opts.inbound = val;
     } else if (a === '--outbound') {
       opts.outbound = requireFlagValue(argv, i, '--outbound');
       i += 1;
     } else if (a.startsWith('--outbound=')) {
-      opts.outbound = a.slice('--outbound='.length).trim();
+      const val = a.slice('--outbound='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --outbound');
+      opts.outbound = val;
     } else if (a === '--limit') {
       const raw = requireFlagValue(argv, i, '--limit');
       i += 1;
@@ -1570,22 +1641,25 @@ function main(argv = process.argv.slice(2)) {
     process.exit(2);
   }
 
+  // Reserve 1 byte for console.log's trailing newline so total stdout stays <= MAX_QUERY_OUTPUT_BYTES.
+  const cliMaxBytes = opts.json ? MAX_QUERY_OUTPUT_BYTES - 1 : MAX_QUERY_OUTPUT_BYTES;
+
   try {
     if (opts.command === 'status') {
       const report = getDatasetsStatus({
         dataset: opts.dataset || undefined,
         enclave: opts.enclave || isEnclaveMode(process.env),
+        maxBytes: cliMaxBytes,
       });
-      const budgeted = enforceOutputBudget(report, MAX_QUERY_OUTPUT_BYTES);
       if (opts.json) {
-        console.log(budgeted.json);
+        console.log(JSON.stringify(report));
       } else {
-        console.log(`RedLine Offline Datasets (enclave=${budgeted.payload.enclave}, framing=${FRAMING})`);
-        for (const [id, info] of Object.entries(budgeted.payload.datasets || {})) {
+        console.log(`RedLine Offline Datasets (enclave=${report.enclave}, framing=${FRAMING})`);
+        for (const [id, info] of Object.entries(report.datasets || {})) {
           console.log(`  [${info.status}] ${id} (source=${info.source}${info.version ? `, version=${info.version}` : ''})`);
         }
       }
-      if (!budgeted.payload.ok) process.exit(1);
+      if (!report.ok) process.exit(1);
       return;
     }
 
@@ -1609,13 +1683,13 @@ function main(argv = process.argv.slice(2)) {
       {
         enclave: opts.enclave || isEnclaveMode(process.env),
         useCrewCli: opts.useCrewCli,
+        maxBytes: cliMaxBytes,
       }
     );
-    const budgeted = enforceOutputBudget(report, MAX_QUERY_OUTPUT_BYTES);
     if (opts.json) {
-      console.log(budgeted.json);
+      console.log(JSON.stringify(report));
     } else {
-      const p = budgeted.payload;
+      const p = report;
       console.log(
         `RedLine Dataset Query: ${p.dataset} [source=${p.source}, matches=${p.returnedCount}/${p.totalMatches}, truncated=${p.truncated}]`
       );
@@ -1641,7 +1715,7 @@ function main(argv = process.argv.slice(2)) {
     if (opts.json) {
       const errOut = enforceOutputBudget(
         { ok: false, framing: FRAMING, errorCode: code, error: cleanMsg },
-        MAX_QUERY_OUTPUT_BYTES
+        cliMaxBytes
       );
       console.log(errOut.json);
     } else {

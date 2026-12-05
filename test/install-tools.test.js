@@ -48,7 +48,7 @@ function runCli(args, envOverrides = {}) {
 test('buildInstallPlan + executeInstallPlan dry-run across darwin, linux, and win32 never invokes spawnFn', () => {
   const platformManagers = {
     darwin: { brew: '/opt/homebrew/bin/brew', uv: '/opt/homebrew/bin/uv' },
-    linux: { brew: '/home/linuxbrew/.linuxbrew/bin/brew', cargo: '/usr/bin/cargo', uv: '/usr/bin/uv' },
+    linux: { brew: '/usr/local/bin/brew', cargo: '/usr/bin/cargo', uv: '/usr/bin/uv' },
     win32: { winget: 'C:\\Windows\\System32\\winget.exe', cargo: 'C:\\cargo\\cargo.exe', uv: 'C:\\uv\\uv.exe' },
   };
 
@@ -249,6 +249,15 @@ test('scrubChildEnv strips all required loader, shell, Node, and Git injection v
     'PROMPT_COMMAND',
     'GIT_SSH_COMMAND',
     'GIT_EXEC_PATH',
+    'PYTHONSTARTUP',
+    'PYTHONPATH',
+    'RUBYOPT',
+    'NODE_PATH',
+    'LD_AUDIT',
+    'DYLD_FRAMEWORK_PATH',
+    'GIT_CONFIG_PARAMETERS',
+    'GIT_CONFIG_COUNT',
+    'IFS',
   ];
 
   const dirty = {
@@ -294,7 +303,7 @@ test('--no-sudo skips needsRoot: true recipes cleanly on Linux (fallback to user
   assert.equal(withSudo.manager, 'pacman');
   assert.equal(withSudo.binary, '/usr/bin/sudo');
   assert.equal(withSudo.needsRoot, true);
-  assert.deepEqual(withSudo.args, ['/usr/bin/pacman', '-S', '--noconfirm', 'syft']);
+  assert.deepEqual(withSudo.args, ['--', '/usr/bin/pacman', '-S', '--noconfirm', 'syft']);
 
   const withoutSudo = installer.resolveInstallCommand('syft', {
     platform: 'linux',
@@ -331,13 +340,17 @@ test('--no-sudo skips needsRoot: true recipes cleanly on Linux (fallback to user
 });
 
 test('unknown --category, --tools, --platform, flags, and missing flag values fail closed with exit code 2', () => {
+  const mismatchedPlat = process.platform === 'linux' ? 'darwin' : 'linux';
   const invalidArgvCases = [
     ['--category', 'bogus-cat'],
     ['--category=not-a-category'],
     ['--tools', 'nonexistent-tool'],
     ['--tools=syft,evil-tool'],
+    ['--tools', 'constructor'],
+    ['--tools', 'toString'],
     ['--unknown-flag'],
     ['--platform', 'solaris'],
+    ['--platform', mismatchedPlat],
     ['--category'],
     ['--tools'],
     ['--platform'],
@@ -345,6 +358,10 @@ test('unknown --category, --tools, --platform, flags, and missing flag values fa
     ['--tools='],
     ['--platform='],
   ];
+
+  assert.throws(() => installer.selectTargetTools({ tools: ['constructor'] }), /Unknown tool ID/);
+  assert.equal(installer.detectToolBinary('constructor', { PATH: '' }), null);
+  assert.equal(installer.resolveInstallCommand('constructor', { platform: 'linux', managers: {} }), null);
 
   for (const argv of invalidArgvCases) {
     const res = runCli(argv, { PATH: '' });
@@ -362,24 +379,61 @@ test('unknown --category, --tools, --platform, flags, and missing flag values fa
   assert.match(helpRes.stdout, /RedLine Cross-Platform Local CLI Tool Installer/);
 });
 
-test('resolveWindowsSafeInvocation uses real sibling .ps1 but rejects symlinked sibling .ps1 via fs-safe', (t) => {
+test('resolveWindowsSafeInvocation uses real sibling .ps1 with absolute pwsh and fails closed on symlinks or missing .ps1', (t) => {
   const tmp = makeTempDir('rl-win-shim-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
   const binDir = path.join(tmp, 'shims');
+  const pwshDir = path.join(tmp, 'pwsh-bin');
   fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(pwshDir, { recursive: true });
 
-  // Safe non-symlink sibling .ps1
+  // Fake pwsh.exe on PATH for win32 resolution
+  const fakePwsh = path.join(pwshDir, 'pwsh.exe');
+  fs.writeFileSync(fakePwsh, 'stub\n');
+  const winEnv = { PATH: pwshDir, PATHEXT: '.exe;.cmd;.bat' };
+
+  // Safe non-symlink sibling .ps1 with resolved absolute pwsh.exe
   const safeCmd = path.join(binDir, 'scoop.cmd');
   const safePs1 = path.join(binDir, 'scoop.ps1');
   fs.writeFileSync(safeCmd, '@echo off\n');
   fs.writeFileSync(safePs1, 'Write-Output "safe"\n');
 
-  const safeInv = installer.resolveWindowsSafeInvocation(safeCmd, ['install', 'syft'], { PATH: '' }, { platform: 'win32' });
+  const safeInv = installer.resolveWindowsSafeInvocation(
+    safeCmd,
+    ['install', 'syft'],
+    winEnv,
+    { platform: 'win32', includeDefaultDirs: false }
+  );
+  assert.equal(safeInv.binary.toLowerCase(), fakePwsh.toLowerCase());
   assert.ok(safeInv.args.includes('-File'), 'non-symlink sibling .ps1 should be invoked via -File');
   assert.ok(safeInv.args.includes(safePs1));
 
-  // Adversarial symlinked sibling .ps1 pointing outside -> must NOT be followed
+  // Without pwsh/powershell on PATH -> fails closed instead of falling back to bare powershell.exe
+  assert.throws(
+    () => installer.resolveWindowsSafeInvocation(
+      safeCmd,
+      ['install', 'syft'],
+      { PATH: '', PATHEXT: '.EXE' },
+      { platform: 'win32', includeDefaultDirs: false }
+    ),
+    (err) => err && err.code === 'WINDOWS_SHIM_REJECTED'
+  );
+
+  // Missing sibling .ps1 -> fails closed instead of invoking raw .cmd with shell: false
+  const orphanCmd = path.join(binDir, 'orphan.cmd');
+  fs.writeFileSync(orphanCmd, '@echo off\n');
+  assert.throws(
+    () => installer.resolveWindowsSafeInvocation(
+      orphanCmd,
+      ['install', 'syft'],
+      winEnv,
+      { platform: 'win32', includeDefaultDirs: false }
+    ),
+    (err) => err && err.code === 'WINDOWS_SHIM_REJECTED'
+  );
+
+  // Adversarial symlinked sibling .ps1 pointing outside -> MUST fail closed with SYMLINK_REJECTED
   const outsidePs1 = path.join(tmp, 'evil.ps1');
   fs.writeFileSync(outsidePs1, 'Write-Output "evil"\n');
   const trapCmd = path.join(binDir, 'trap.cmd');
@@ -387,9 +441,57 @@ test('resolveWindowsSafeInvocation uses real sibling .ps1 but rejects symlinked 
   fs.writeFileSync(trapCmd, '@echo off\n');
   fs.symlinkSync(outsidePs1, trapPs1);
 
-  const trapInv = installer.resolveWindowsSafeInvocation(trapCmd, ['install', 'syft'], { PATH: '' }, { platform: 'win32' });
-  assert.equal(trapInv.binary, trapCmd, 'symlinked .ps1 shim MUST NOT be followed');
-  assert.deepEqual(trapInv.args, ['install', 'syft']);
+  assert.throws(
+    () => installer.resolveWindowsSafeInvocation(
+      trapCmd,
+      ['install', 'syft'],
+      winEnv,
+      { platform: 'win32', includeDefaultDirs: false }
+    ),
+    (err) => err && err.code === 'SYMLINK_REJECTED'
+  );
+
+  // executeInstallPlan catches fail-closed shim errors cleanly without invoking spawnFn
+  let spawned = false;
+  const fakePlan = {
+    framing: FRAMING,
+    platform: 'win32',
+    managers: ['scoop'],
+    totalSelected: 1,
+    alreadyInstalled: 0,
+    toInstall: 1,
+    manualRequired: 0,
+    items: [
+      {
+        id: 'syft',
+        category: 'sbom',
+        optional: false,
+        binaries: ['syft'],
+        installed: false,
+        installedPath: null,
+        action: 'install',
+        manager: 'scoop',
+        binary: trapCmd,
+        args: ['install', 'syft'],
+        needsRoot: false,
+        command: 'scoop install syft',
+        note: null,
+        homepage: 'https://github.com/anchore/syft',
+        suggestedManagers: [],
+      },
+    ],
+  };
+  const report = installer.executeInstallPlan(fakePlan, {
+    dryRun: false,
+    env: winEnv,
+    spawnFn: () => {
+      spawned = true;
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(spawned, false, 'executeInstallPlan must never spawn a rejected Windows shim');
+  assert.equal(report.summary.failed, 1);
+  assert.equal(report.results[0].status, 'failed');
 });
 
 test('formatCompactJson strictly caps oversized reports at <= 8192 UTF-8 bytes with truncated: true', () => {
@@ -431,6 +533,9 @@ test('static source check: scripts/install-tools.js has zero shell: true, zero c
   assert.equal(/wget\b[^\n]*\|\s*(?:ba|z|da)?sh\b/i.test(source), false, 'scripts/install-tools.js must NEVER pipe wget to sh');
   assert.equal(/\bexecSync\s*\(/.test(source), false, 'scripts/install-tools.js must NEVER call execSync');
   assert.equal(/\bexec\s*\(/.test(source), false, 'scripts/install-tools.js must NEVER call child_process.exec');
-  assert.equal(/\/Users\//.test(source), false, 'scripts/install-tools.js must NEVER hardcode local home paths');
+  const unixHomeRe = new RegExp('/(?:' + 'Users|home' + ')/[A-Za-z0-9._-]+');
+  const winHomeRe = new RegExp('[A-Za-z]:\\\\' + 'Users\\\\[A-Za-z0-9._-]+', 'i');
+  assert.equal(unixHomeRe.test(source), false, 'scripts/install-tools.js must NEVER hardcode local unix home paths');
+  assert.equal(winHomeRe.test(source), false, 'scripts/install-tools.js must NEVER hardcode local Windows home paths');
   assert.ok(/shell\s*:\s*false/.test(source), 'scripts/install-tools.js must explicitly pass shell: false');
 });

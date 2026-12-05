@@ -27,16 +27,27 @@ const CORE_CATEGORIES = Object.freeze(new Set(['sbom', 'license']));
 
 const SCRUBBED_ENV_KEYS = Object.freeze(new Set([
   'NODE_OPTIONS',
+  'NODE_PATH',
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
+  'LD_AUDIT',
   'DYLD_INSERT_LIBRARIES',
   'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
   'BASH_ENV',
   'ENV',
   'PROMPT_COMMAND',
+  'IFS',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'RUBYOPT',
   'GIT_SSH_COMMAND',
   'GIT_EXEC_PATH',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
 ]));
+
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
 const TOOL_CATALOG = Object.freeze({
   syft: Object.freeze({
@@ -202,7 +213,14 @@ function scrubChildEnv(env = process.env) {
   const clean = {};
   for (const [k, v] of Object.entries(env || {})) {
     const upper = k.toUpperCase();
-    if (SCRUBBED_ENV_KEYS.has(upper) || upper.startsWith('BASH_FUNC_')) continue;
+    if (
+      SCRUBBED_ENV_KEYS.has(upper) ||
+      upper.startsWith('BASH_FUNC_') ||
+      upper.startsWith('LD_') ||
+      upper.startsWith('DYLD_')
+    ) {
+      continue;
+    }
     clean[k] = v;
   }
   return clean;
@@ -271,6 +289,7 @@ function detectPackageManagers(env = process.env, options = {}) {
 }
 
 function detectToolBinary(toolId, env = process.env, options = {}) {
+  if (!hasOwn(TOOL_CATALOG, toolId)) return null;
   const spec = TOOL_CATALOG[toolId];
   if (!spec) return null;
   for (const bin of spec.binaries) {
@@ -298,7 +317,7 @@ function selectTargetTools({ tools = [], categories = [], defaultScope = 'core' 
   }
 
   if (tools.length > 0) {
-    const unknown = tools.filter((id) => !TOOL_CATALOG[id]);
+    const unknown = tools.filter((id) => !hasOwn(TOOL_CATALOG, id));
     if (unknown.length > 0) {
       throw new Error(`Unknown tool ID(s): ${unknown.join(', ')}. Valid IDs: ${allIds.join(', ')}`);
     }
@@ -332,6 +351,7 @@ function resolveInstallCommand(toolId, {
   isRoot = (typeof process.getuid === 'function' ? process.getuid() === 0 : false),
 } = {}) {
   const plat = normalizePlatform(platform);
+  if (!hasOwn(TOOL_INSTALL_RECIPES, toolId)) return null;
   const recipe = TOOL_INSTALL_RECIPES[toolId];
   if (!recipe) return null;
   const strategies = recipe[plat] || [];
@@ -349,7 +369,7 @@ function resolveInstallCommand(toolId, {
       return {
         manager: strat.manager,
         binary: managers.sudo,
-        args: [mgrBin, ...strat.args],
+        args: ['--', mgrBin, ...strat.args],
         needsRoot: true,
         display: `sudo ${path.basename(mgrBin)} ${strat.args.join(' ')}`,
         note: strat.note || null,
@@ -449,24 +469,30 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
   if (!lower.endsWith('.cmd') && !lower.endsWith('.bat')) {
     return { binary, args };
   }
-  // Prefer a non-symlink sibling .ps1 executed directly by pwsh/powershell with shell: false
+  // Fail closed on symlinked shim directories or symlinked sibling .ps1 shims (never invoke raw .cmd/.bat with shell: false)
   const siblingPs1 = binary.slice(0, -4) + '.ps1';
-  try {
-    assertNoSymlinkAncestors(path.dirname(siblingPs1), 'windows ps1 shim parent');
-    const st = assertRealOrMissingNoSymlink(siblingPs1, 'windows ps1 shim');
-    if (st && st.isFile()) {
-      const pwsh = findExecutable('pwsh', env, { platform })
-        || findExecutable('powershell', env, { platform })
-        || 'powershell.exe';
-      return {
-        binary: pwsh,
-        args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', siblingPs1, ...args],
-      };
-    }
-  } catch {
-    // Fall through if symlink check fails; never follow symlinked shims
+  assertNoSymlinkAncestors(path.dirname(siblingPs1), 'windows ps1 shim parent');
+  const st = assertRealOrMissingNoSymlink(siblingPs1, 'windows ps1 shim');
+  if (!st || !st.isFile()) {
+    const err = new Error(
+      `Refusing to invoke Windows batch shim "${path.basename(binary)}" without a verified non-symlink sibling .ps1`
+    );
+    err.code = 'WINDOWS_SHIM_REJECTED';
+    throw err;
   }
-  return { binary, args };
+  const pwsh = findExecutable('pwsh', env, { platform, includeDefaultDirs: options.includeDefaultDirs })
+    || findExecutable('powershell', env, { platform, includeDefaultDirs: options.includeDefaultDirs });
+  if (!pwsh) {
+    const err = new Error(
+      `Refusing to invoke Windows shim "${path.basename(binary)}": no absolute pwsh or powershell executable found on PATH`
+    );
+    err.code = 'WINDOWS_SHIM_REJECTED';
+    throw err;
+  }
+  return {
+    binary: pwsh,
+    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', siblingPs1, ...args],
+  };
 }
 
 function executeInstallPlan(plan, options = {}) {
@@ -498,11 +524,27 @@ function executeInstallPlan(plan, options = {}) {
       continue;
     }
 
-    const inv = resolveWindowsSafeInvocation(item.binary, item.args, env, { platform: plan.platform });
+    let inv;
+    try {
+      inv = resolveWindowsSafeInvocation(item.binary, item.args, env, { platform: plan.platform });
+    } catch (err) {
+      const rec = {
+        ...item,
+        status: 'failed',
+        ok: false,
+        exitCode: -1,
+        error: String((err && err.message) || err).slice(0, 240),
+      };
+      results.push(rec);
+      if (onProgress) onProgress(rec);
+      if (failFast) break;
+      continue;
+    }
     const res = spawnFn(inv.binary, inv.args, {
       env,
       encoding: 'utf8',
       timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
       shell: false,
       stdio: options.inheritStdio ? 'inherit' : ['ignore', 'pipe', 'pipe'],
     });
@@ -694,6 +736,13 @@ function main(argv = process.argv.slice(2)) {
 
   let plan;
   try {
+    if (opts.platform && !opts.dryRun) {
+      const requestedPlat = normalizePlatform(opts.platform);
+      const hostPlat = normalizePlatform(process.platform);
+      if (requestedPlat !== hostPlat) {
+        throw new Error(`--platform "${opts.platform}" override is only supported with --dry-run or --check`);
+      }
+    }
     plan = buildInstallPlan({
       platform: opts.platform || process.platform,
       categories: opts.categories,
@@ -731,7 +780,8 @@ function main(argv = process.argv.slice(2)) {
   });
 
   if (opts.json) {
-    console.log(formatCompactJson(report, MAX_JSON_OUTPUT_BYTES));
+    // Reserve 1 byte for console.log's trailing newline so total stdout stays <= MAX_JSON_OUTPUT_BYTES.
+    console.log(formatCompactJson(report, MAX_JSON_OUTPUT_BYTES - 1));
   } else {
     const s = report.summary;
     console.log('');

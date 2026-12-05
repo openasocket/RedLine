@@ -604,9 +604,61 @@ test('optional crew datasets query delegation enforces shell: false, --enclave, 
   assert.equal('GIT_SSH_COMMAND' in calls[0].opts.env, false);
 
   assert.equal(out.source, 'crew-cli');
+  assert.equal(out.status, 'delegated');
   assert.equal(out.enclave, true);
   assert.equal(out.framing, FRAMING);
   assert.equal(out.results[0].spdxId, 'MIT');
+
+  // Delegation MUST reject `{ ok: false }` and fall back to builtin-fallback instead of stamping status: "verified"
+  const rejectedOut = datasets.querySpdxOsadl(
+    { query: 'MIT', limit: 5 },
+    {
+      env: poisonedEnv,
+      platform: 'linux',
+      crewBin: '/usr/local/bin/crew',
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({ ok: false, error: 'backend failure', results: [] }),
+        stderr: '',
+      }),
+    }
+  );
+  assert.equal(rejectedOut.source, 'builtin-fallback');
+
+  // Delegation MUST be skipped when locally-evaluated filters (inbound/outbound/category) are requested
+  let filteredCalls = 0;
+  const compatOut = datasets.querySpdxOsadl(
+    { inbound: 'Apache-2.0', outbound: 'GPL-2.0-only', limit: 5 },
+    {
+      env: poisonedEnv,
+      platform: 'linux',
+      crewBin: '/usr/local/bin/crew',
+      spawnFn: () => {
+        filteredCalls += 1;
+        return { status: 0, stdout: JSON.stringify({ ok: true, results: [] }), stderr: '' };
+      },
+    }
+  );
+  assert.equal(filteredCalls, 0, 'delegation must be skipped when inbound/outbound compatibility is requested');
+  assert.equal(compatOut.compatibility.verdict, 'No');
+
+  // Lowercase EXTRA_SCRUBBED_ENV_KEYS must be stripped case-insensitively
+  const lowerClean = datasets.buildEnclaveChildEnv({
+    PATH: '/usr/bin',
+    node_path: '/tmp/evil',
+    electron_run_as_node: '1',
+    git_config_parameters: "'core.sshCommand=evil'",
+  });
+  assert.equal('node_path' in lowerClean, false);
+  assert.equal('electron_run_as_node' in lowerClean, false);
+  assert.equal('git_config_parameters' in lowerClean, false);
+
+  // scrubValue must never allow __proto__ prototype-chain mutation
+  const protoPayload = JSON.parse('{"__proto__":{"isAdmin":true},"constructor":{"polluted":1},"spdxId":"MIT"}');
+  const scrubbedProto = datasets.scrubValue(protoPayload);
+  assert.equal(scrubbedProto.spdxId, 'MIT');
+  assert.equal(scrubbedProto.isAdmin, undefined);
+  assert.equal(Object.getPrototypeOf(scrubbedProto), Object.prototype);
 });
 
 // ============================================================================
@@ -624,6 +676,7 @@ test('large synthetic dataset queries stay strictly <= 8192 UTF-8 bytes and scru
   const fakeStripe = 'sk_live_' + 'AbCdEf12345678901234';
   const fakeGh = 'ghp_' + '1234567890abcdef12345678';
   const fakeInline = 'api_key=' + 'SuperSecretTokenValue987654';
+  const fakeBearer = 'Bearer ' + 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_fake_sig';
   const fakeUrl = 'https://secret-internal.example.com/v1/dump?token=xyz123';
   const fakeEmail = 'counsel-leak@secret-corp.example';
   const fakeUnixPath = '/' + 'Users/alice/private/prod-signing-key.pem';
@@ -653,7 +706,7 @@ test('large synthetic dataset queries stay strictly <= 8192 UTF-8 bytes and scru
     gate: 'regulatory-ready',
     severity: 'P0-BLOCK',
     title: `Rule ${i + 1} ${fakeStripe} ${fakeEmail}`,
-    requirement: `Must scrub ${fakeGh} ${fakeInline} from ${fakeUrl} and ${fakeHomePath} and ${fakeWinPath} ${'detail '.repeat(18)}`,
+    requirement: `Must scrub ${fakeGh} ${fakeInline} ${fakeBearer} from ${fakeUrl} and ${fakeHomePath} and ${fakeWinPath} ${'detail '.repeat(18)}`,
     codeSignals: ['consent-gate', 'cascade-delete', 'ttl-check'],
     remediation: `Remove ${fakeUnixPath} and rotate ${fakeAws} immediately.`,
     counselTrigger: true,
@@ -670,6 +723,7 @@ test('large synthetic dataset queries stay strictly <= 8192 UTF-8 bytes and scru
     fakeStripe,
     fakeGh,
     'SuperSecretTokenValue987654',
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_fake_sig',
     'secret-internal.example.com',
     fakeEmail,
     fakeUnixPath,
@@ -707,19 +761,40 @@ test('large synthetic dataset queries stay strictly <= 8192 UTF-8 bytes and scru
     assert.equal(rubJson.includes(needle), false, `rubrics output leaked sensitive string: ${needle}`);
   }
 
-  // CLI end-to-end verification of <= 8192 B cap & redaction
+  // CLI end-to-end verification of <= 8192 B raw stdout cap (including trailing newline) & redaction
   const cliRub = runDatasetsCli(
     ['query', '--dataset', 'compliance-rubrics', '--domain', 'gdpr', '--limit', '50', '--enclave', '--no-crew-cli', '--json'],
     env
   );
   assert.equal(cliRub.status, 0, cliRub.stderr);
   assert.ok(
-    Buffer.byteLength(cliRub.stdout.trim(), 'utf8') <= datasets.MAX_QUERY_OUTPUT_BYTES,
-    `CLI stdout exceeded 8192 B`
+    Buffer.byteLength(cliRub.stdout, 'utf8') <= datasets.MAX_QUERY_OUTPUT_BYTES,
+    `CLI raw stdout (${Buffer.byteLength(cliRub.stdout, 'utf8')} B) exceeded 8192 B`
   );
   for (const needle of sensitiveNeedles) {
     assert.equal(cliRub.stdout.includes(needle), false, `CLI output leaked sensitive string: ${needle}`);
   }
+
+  // enforceOutputBudget must preserve error state and stay <= budget even with multi-byte UTF-8 strings
+  const errBudgeted = datasets.enforceOutputBudget(
+    {
+      ok: false,
+      errorCode: 'DATASET_SHA256_MISMATCH',
+      error: '漢'.repeat(200),
+      datasets: { a: { detail: '漢'.repeat(200) } },
+    },
+    512
+  );
+  assert.ok(errBudgeted.bytes <= 512, `oversized UTF-8 error envelope exceeded 512 B (${errBudgeted.bytes} B)`);
+  assert.equal(errBudgeted.payload.ok, false);
+  assert.equal(errBudgeted.payload.status, 'error');
+  assert.equal(errBudgeted.payload.errorCode, 'DATASET_SHA256_MISMATCH');
+
+  // Empty --inbound= and --outbound= CLI flags must fail closed with exit code 2
+  const emptyInbound = runDatasetsCli(['query', '--dataset', 'spdx-osadl-licenses', '--inbound='], env);
+  assert.equal(emptyInbound.status, 2);
+  const emptyOutbound = runDatasetsCli(['query', '--dataset', 'spdx-osadl-licenses', '--outbound='], env);
+  assert.equal(emptyOutbound.status, 2);
 });
 
 test('static security check: engine/datasets.js has zero network imports, zero fetch, zero shell: true', () => {
@@ -732,6 +807,9 @@ test('static security check: engine/datasets.js has zero network imports, zero f
     'engine/datasets.js must NEVER import network modules'
   );
   assert.equal(/\bfetch\s*\(/.test(source), false, 'engine/datasets.js must NEVER call fetch()');
-  assert.equal(/\/Users\//.test(source), false, 'engine/datasets.js must NEVER hardcode local home paths');
+  const unixHomeRe = new RegExp('/(?:' + 'Users|home' + ')/[A-Za-z0-9._-]+');
+  const winHomeRe = new RegExp('[A-Za-z]:\\\\' + 'Users\\\\[A-Za-z0-9._-]+', 'i');
+  assert.equal(unixHomeRe.test(source), false, 'engine/datasets.js must NEVER hardcode local unix home paths');
+  assert.equal(winHomeRe.test(source), false, 'engine/datasets.js must NEVER hardcode local Windows home paths');
   assert.ok(/shell\s*:\s*false/.test(source), 'engine/datasets.js must explicitly pass shell: false');
 });
