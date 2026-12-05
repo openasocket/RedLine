@@ -263,3 +263,14 @@ Every persona repository ships all 9 harness bindings (`claude`, `codex`, `copil
 | 7 | **Pi / Oh My Pi** (`pi`) | `pi-extension/package.json` (`{ "type": "module" }`), `pi-extension/index.js` *(ESM)* |
 | 8 | **OpenCode / Kilo Code** (`opencode`) | `.opencode/plugins/redline.mjs` *(ESM)* |
 | 9 | **Cursor** (`cursor`) | `.cursor-plugin/plugin.json` *(`hooks: "./hooks/cursor-hooks.json"`)*, `.cursor-plugin/marketplace.json`, `rules/redline.mdc`, `hooks/cursor-hooks.json`, `hooks/cursor-adapter.js`, `scripts/cursor-sync.js` |
+
+---
+
+## 8. Git Commits, Crew Trailers & Explicit Release Notes Policy
+
+Every persona and agent commit or release in the Crew Universe enforces two mandatory hygiene rules:
+
+1. **Always Include the `Crew:` Git Commit Trailer:** Every git commit made by `RedLine` (or any Crew persona) MUST end with **one** single-line `Crew:` trailer (`Crew: RedLine (<short-skill>) <https://thecrewis.here/redline>`, `Crew: RedLine <https://thecrewis.here/redline>`, or `plan.gitTrailer` during a FlashMob run; strip the repeated `redline-` skill prefix, omit root skill, and combine multiple personas on one line linking `https://thecrewis.here`). Skip the trailer **only** if explicitly opted out via `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` or `$CREW_CONFIG_DIR/registry.json`.
+2. **Always Provide Structured Commit Notes & Explicit Release Notes:**
+   - **Commits:** Never make bare 1-line commits without context. Every git commit MUST include a clear subject line plus a concise bulleted body describing what changed and how it was verified, followed by the `Crew:` trailer.
+   - **Tags & GitHub Releases:** Every annotated tag / GitHub Release MUST include explicit written Markdown release notes (`gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."` or `--notes-file`) covering `## What's Changed`, highlights, commits included, verification results, and a `**Full Changelog**` compare link. **Never** rely on `gh release create --generate-notes` alone (GitHub omits direct-to-main commits and produces empty 1-line changelog links).

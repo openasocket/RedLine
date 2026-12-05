@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.1.7-b91c1c?style=flat-square&labelColor=1c1917" alt="Version v0.1.7">
+  <img src="https://img.shields.io/badge/version-v0.1.8-b91c1c?style=flat-square&labelColor=1c1917" alt="Version v0.1.8">
   <img src="https://img.shields.io/badge/license-MIT-d97706?style=flat-square&labelColor=1c1917" alt="MIT License">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses-334155?style=flat-square&labelColor=1c1917" alt="9 Harnesses">
   <img src="https://img.shields.io/badge/deps-Zero%20Runtime%20Deps-0f766e?style=flat-square&labelColor=1c1917" alt="Zero Runtime Deps">
@@ -283,13 +283,13 @@ npm pack --dry-run --json    # Verify clean tarball allowlist (zero dev/test/bui
 
 | Field | Value |
 | :--- | :--- |
-| **ID / Handle / Version** | `redline` / `RedLine` (`Juris Julian` ↔ `Juris Julia`) / `0.1.7` |
+| **ID / Handle / Version** | `redline` / `RedLine` (`Juris Julian` ↔ `Juris Julia`) / `0.1.8` |
 | **Squad & Pipeline Priority** | `ops` (Ship & Run) · `pipelinePriority: 110` (`HeadHoncho → … → UserChamp → RedLine → MeasureUp → DealMaker`) |
 | **Single-Owner Store** | `.redline.json` (plus `<4096B` LF-only `.rainmaker-inbox.jsonl` escalations) |
 | **Wire Envelopes** | `[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]` |
 | **3-Tier Memory Namespace** | `$CREW_CONFIG_DIR/memory/agents/redline` · `enclaveAware: true` |
 | **Supported Harnesses (9)** | `claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor` |
-| **Git Commit Trailer** | `Crew: RedLine (<short-skill>) <https://thecrewis.here/redline>` (or `Crew: RedLine <https://thecrewis.here/redline>`) |
+| **Git Commits & Releases** | Subject + bulleted body (changes + verification) + `Crew: RedLine [(<short-skill>)] <https://thecrewis.here/redline>` trailer (opt-out: `CREW_GIT_TRAILERS=0` / `"gitTrailers": false`); explicit Markdown release notes (`--notes`/`--notes-file`, never bare `--generate-notes`) |
 
 ### Dual Adaptive Brand Assets (Legal Pad Light / Chambers Dark)
 

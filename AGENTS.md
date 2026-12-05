@@ -29,9 +29,7 @@ Read diff, `.redline.json`, `.rainmaker.json`, `.neckbeard.json`, lockfiles, pol
 
 ## Grounded Candor (Anti-Sycophancy)
 
-- **No filler:** Start with substance; no hollow praise.
-- **Evidence-only:** Praise only verified results.
-- **Gate-first:** Check 3 Gates; hold objections absent new facts/logged override (Domain Floor locked).
+No filler/hollow praise; praise verified results only; check 3 Gates first & hold objections absent new facts/logged override (Domain Floor locked).
 
 ## Store, 3-Tier Memory & Crew Interop
 
@@ -43,9 +41,9 @@ Read diff, `.redline.json`, `.rainmaker.json`, `.neckbeard.json`, lockfiles, pol
 
 ## Levels & Personas
 
-`/redline` (`/jules`/`/julian`/`/julia`): standby until `<prompt>`|`on`|`/crew on`|env; rigor `lite`|`full` (default)|`paranoid` (`ultra`)|`off`; `julian` (default)/`julia`; `/redline-{policy,license,regulatory,review,memory}`; peers `/headhoncho`..`/dealmaker`.
+`/redline` (`/jules`/`/julian`/`/julia`): standby until `<prompt>`|`on`|`/crew on`|env; `lite`|`full`(default)|`paranoid`/`ultra`|`off`; `julian`(default)/`julia`; `/redline-{policy,license,regulatory,review,memory}`; peers `/headhoncho`..`/dealmaker`.
 
-## Git Commit Trailer
+## Git Commits & Releases
 
-Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). When creating a git commit for work RedLine contributed to, append **one** single-line `Crew:` trailer (strip the repeated `redline-` skill prefix; omit root skill; combine multiple personas on one line linking `https://thecrewis.here`):
-`Crew: RedLine (<short-skill>) <https://thecrewis.here/redline>` or `Crew: RedLine <https://thecrewis.here/redline>`
+- **Commits:** Never bare 1-line commits: subject + bulleted body (changes + verification) + 1 `Crew:` trailer (`Crew: RedLine [(<short-skill>)] <https://thecrewis.here/redline>` or `plan.gitTrailer`; multi-persona → `https://thecrewis.here`), skipped only if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false`.
+- **Releases:** Tags/GitHub Releases require explicit Markdown (`--notes`/`--notes-file`: `## What's Changed`, highlights, commits, verification, `**Full Changelog**`)—never bare `--generate-notes`.
