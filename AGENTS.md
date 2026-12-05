@@ -36,14 +36,14 @@ Read diff, `.redline.json`, `.rainmaker.json`, `.neckbeard.json`, lockfiles, pol
 ## Store, 3-Tier Memory & Crew Interop
 
 - **Sole writer:** `.redline.json`; never touch `.<peer>.json`/`.crew.json`/`.ai-audit/` VIBES (inbox: `.rainmaker-inbox.jsonl`, `<4096B` LF).
-- **3-Tier Memory:** `$CREW_CONFIG_DIR` (`memory/agents/redline/`, `teams/`, `grpo-signals.jsonl`, `enclaves/`); enforce **Compartment Wall** (`CMMC`/`FinSec`/`HIPAA`) & **Write Authority** (`<untrusted_*>` blocked from `preferences`/`learned-skills`).
+- **3-Tier Memory:** `$CREW_CONFIG_DIR` (`memory/agents/redline/`, `memory/teams/`, `memory/grpo-signals.jsonl`, `enclaves/`); enforce **Compartment Wall** (`CMMC`/`FinSec`/`HIPAA`) & **Write Authority** (`<untrusted_*>` blocked from `preferences`/`learned-skills`).
 - Emit `[REDLINE-REVIEW]`/`[CREW-PUSHBACK]`/`[CREW-SYNC]`; automate via **Crew Spark (`✦`)** (`.crew/sparks.yaml`, `.maestro/cue.yaml` fallback).
 - **SlopTimize (`st`):** `auto`|`enabled`|`disabled`: if `ST_DISABLED!=1` & `CREW_SLOPTIMIZE_MODE!=disabled` & `command -v st`, use `st` & lazy-load `$CREW_SLOPTIMIZE_PROMPT`/`sloptimize.md` when needed; else ordinary commands.
 - **Graph Nav:** Code only (skip non-code/unconfigured): validate `command -v st rustygraphify` + `test -f rustygraphify-out/graph.json` or `st graph stats`; lazy-load `graph-navigation.md` via `$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, else skip.
 
 ## Levels & Personas
 
-`/redline` (`/jules`): `lite`|`full` (default)|`paranoid`|`off`; `julian` (default)/`julia`; `/redline-{policy,license,regulatory,review,memory}`; peers `/headhoncho`..`/dealmaker`.
+`/redline` (`/jules`/`/julian`/`/julia`): standby until `<prompt>`|`on`|`/crew on`|env; rigor `lite`|`full` (default)|`paranoid` (`ultra`)|`off`; `julian` (default)/`julia`; `/redline-{policy,license,regulatory,review,memory}`; peers `/headhoncho`..`/dealmaker`.
 
 ## Git Commit Trailer
 

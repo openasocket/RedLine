@@ -30,7 +30,7 @@ All RedLine memory lives strictly under canonical **`$CREW_CONFIG_DIR`** (defaul
 
 ## 2. Unified JSONL Record Envelope (`< 4096`B UTF-8, LF-Only)
 
-Every JSONL line across Tier 1, Tier 2, and Tier 3 MUST satisfy `Buffer.byteLength(line, 'utf8') < 4096`, terminate with LF (`\n`, zero `\r`), pass universal censorship (zero secrets, raw URLs, IPs, emails, internal hostnames, PII, or absolute local paths), and contain the canonical envelope fields:
+Every JSONL line across Tier 1, Tier 2, and Tier 3 MUST satisfy `Buffer.byteLength(line + '\n', 'utf8') < 4096` (including the trailing LF), terminate with LF (`\n`, zero `\r`), pass universal censorship (zero secrets, raw URLs, IPs, emails, internal hostnames, PII, or absolute local paths), and contain the canonical envelope fields:
 
 ```json
 {"id":"ins-01","personaId":"redline","bucket":"insights","scope":"commercial","trustTier":"verified-internal","classification":"commercial","confidence":0.92,"grpoScore":0.95,"supersedes":null,"createdAtIso":"2026-11-23T20:00:00Z","lastConfirmedIso":"2026-11-23T20:00:00Z","summary":"Cross-checking analytics SDK init against PRIVACY.md caught App Store 5.1.1 drift","tags":["policy","app-store","telemetry"]}
@@ -58,7 +58,7 @@ Execute every inspector command strictly within the active compartment scope (`c
 | **`pin`** *(and `unpin`)* | `/redline-memory pin <id>` | Toggle `pinned: true` (or `false` via `unpin`) so critical compliance defaults or checklists are exempt from anti-rut staleness decay and default `reset`. |
 | **`edit`** | `/redline-memory edit <id> <new-text>` | Censorship-check and update a memory's `summary` (or learned-skill body) while preserving `< 4096`B LF-only encoding, Compartment Wall, and Memory Write Authority checks. |
 | **`forget`** | `/redline-memory forget <id>` | Permanently remove a specific record across JSONL buckets or delete `learned-skills/<slug>.md` atomically. |
-| **`reset`** | `/redline-memory reset [--all]` | Clear unpinned agent-local memories in the active scope (`keepPinned: true` by default; pass `--all` only when the user explicitly confirms clearing pinned items too). |
+| **`reset`** | `/redline-memory reset [--all]` | Clear unpinned agent-local memories in the active scope (`keepPinned: true` by default; pass portable `--all` only when the user explicitly confirms clearing pinned items too—`hooks/prompt.js` also accepts `--force`, `all`, `hard`, `force`). |
 
 ## 5. Crew Spark (`✦`) & GRPO Feedback Hygiene
 
@@ -67,7 +67,7 @@ When recurring **Crew Spark (`✦`)** automations (`.crew/sparks.yaml`, `crew sp
 ## 6. Mandatory 3-Line Juris Jules Footer
 
 ```text
-Compliance Verdict: <CLEAR|HOLD|BLOCK> (Pre-flight compliance and risk readiness only—never formal legal counsel or regulatory certification.)
+Verdict: <CLEAR|HOLD|BLOCK> (Pre-flight compliance and risk readiness only—never formal legal counsel or regulatory certification.)
 Policy/license/regulatory deltas: <memory inspector action performed, active compartment/enclave scope, and bucket counts>
 Counsel escalations: <None unless a stored policy/enclave question requires qualified legal counsel review>
 ```

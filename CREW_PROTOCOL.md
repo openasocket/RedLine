@@ -1,6 +1,6 @@
 # Crew Universe Architecture, 13-Persona Wire Protocol, Crew Spark (`✦`) & 3-Tier Memory Model
 
-This document defines the canonical inter-agent protocol, 8-harness parity contract, single-owner state storage, shared intake queue, wire envelopes (`[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), **Crew Spark (`✦`)** automation hooks, and unified **`$CREW_CONFIG_DIR` 3-Tier Memory & Self-Improvement Framework** for the **13-Persona Universal Crew Universe** (`openasocket/RedLine` and sibling Crew repositories), conforming identically to `Crew/docs/11-CREW-EXPANSION-ROSTER-AND-MEMORY-SPEC.md` §4 and `Crew/docs/13-DOMAINCRAFT-LIVING-FRAMEWORK-SPEC.md`.
+This document defines the canonical inter-agent protocol, 9-harness parity contract, single-owner state storage, shared intake queue, wire envelopes (`[REDLINE-REVIEW]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`), **Crew Spark (`✦`)** automation hooks, and unified **`$CREW_CONFIG_DIR` 3-Tier Memory & Self-Improvement Framework** for the **13-Persona Universal Crew Universe** (`openasocket/RedLine` and sibling Crew repositories), conforming identically to `Crew/docs/11-CREW-EXPANSION-ROSTER-AND-MEMORY-SPEC.md` §4 and `Crew/docs/13-DOMAINCRAFT-LIVING-FRAMEWORK-SPEC.md`.
 
 ---
 
@@ -57,16 +57,21 @@ const CREW_PIPELINE_ORDER = [
 ];
 ```
 
-When 2+ Crew personas are installed or active in a workspace, `SessionStart` and `SubagentStart` elect the first detected persona in `CREW_PIPELINE_ORDER` as `leaderId` (`isEnsembleLeader === true`) so peer summaries are emitted once and only the domain-owning persona emits its mandatory 3-line footer.
+When 2+ Crew personas are installed or active in a workspace, `SessionStart` and `SubagentStart` elect the first detected persona in the merged `peerOrder` as `leaderId` (`isEnsembleLeader === true`) so peer summaries are emitted once and only the domain-owning persona emits its mandatory 3-line footer.
+
+- **§4.5 Dynamic Persona Registry (`$CREW_CONFIG_DIR/registry/personas/*.json`):** `hooks/ensemble.js` merges drop-in persona descriptors with the built-in 13-persona fallback map (`headhoncho:10` .. `dealmaker:130`), sorting deterministically by `(pipelinePriority ASC, id ASC)`. On load, `readSafeDescriptorFile` and `validatePersonaDescriptor` enforce anti-hijack invariants: clamping non-core/unsigned descriptors (`kind !== "universal"` or non-core `id`) with `pipelinePriority < 200` to `200`, rejecting symlinks (`lstatSync` + `O_NOFOLLOW`), files `> 32,768` bytes, NUL bytes, secrets/URLs/local paths, prototype-pollution keys, invalid/reserved IDs, and any `storeFile !== "." + id + ".json"`.
+- **Layer 2 (`<1 ms`) Runtime Harness Scoping (`detectHarness`):** Pure environment inspection (zero filesystem reads, zero subprocesses) detects the active harness (`CREW_HARNESS` override or harness env markers across all 9 harnesses + `crew`). When running inside a recognized harness whose root exists (or `CREW_HARNESS` is explicitly set), `detectCrewEnsemble` scans only that harness's plugin/config directory plus workspace stores and `$CREW_CONFIG_DIR/registry/personas/`.
+- **Standalone Silent Standby (`hooks/activation.js`):** Standalone installations default to silent standby (**0 bytes** on `SessionStart`, ordinary prompts, generic subagents, and `PreToolUse` guard) until explicitly activated via one-shot `/redline <prompt>`, session `/redline on|enable|lite|full|paranoid`, whole-Crew relevance-gated `/crew on`, or explicit env opt-in (`CREW_ACTIVE_PERSONA`, `CREW_SOLO_PERSONA`, `CREW_ENABLED=1`, `CREW_EAGER_LOAD=1`, `REDLINE_LEVEL`, or `REDLINE_AUTO_ACTIVATE=1`).
 
 ### 2.2 Single-Owner State, Lock-Free Inbox & Write Protection (`hooks/guard.js`)
 
 - **Single-Owner Store Rule (Zero Write Races):**
-  - `RedLine` (`Juris Jules`) is the **sole writer** of `.redline.json`. `hooks/guard.js` blocks `.redline.json` writes when `REDLINE_ROLE=worker` or `CREW_ACTIVE_PERSONA` belongs to another persona, and blocks RedLine (`CREW_ACTIVE_PERSONA=redline`) from mutating any of the 12 sibling `.<peer>.json` stores.
-- **Read-Only Protected Artifacts (`.ai-audit/` & `.crew.json`):**
-  - Immutable **VIBES** provenance artifacts under `.ai-audit/` (`manifest.json`, `annotations.jsonl`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `audit.db`) and Crew orchestration config **`.crew.json`** are strictly **read-only** for persona agents. `hooks/guard.js` blocks all Write/Edit/MultiEdit/NotebookEdit/Bash mutations (normalizing paths against `..` traversal). `RedLine` reads `.ai-audit/` strictly read-only to surface verification provenance and feed GRPO passive signals.
+  - `RedLine` (`Juris Jules`) is the **sole writer** of `.redline.json`. `hooks/guard.js` blocks `.redline.json` writes when `REDLINE_ROLE=worker` or `CREW_ACTIVE_PERSONA` belongs to another persona, and **unconditionally** blocks mutations to all 12 core sibling `.<peer>.json` stores **plus** any dynamically registered 14th+ persona stores via `resolveSiblingStoreFiles(env)` (even when `CREW_ACTIVE_PERSONA` is unset).
+- **Read-Only Protected Artifacts (`.ai-audit/` & `.crew.json`), Symlink Closure & Default-`full` Enforcement:**
+  - Immutable **VIBES** provenance artifacts under `.ai-audit/` (`manifest.json`, `annotations.jsonl`, `audit.db*`, `.session_state.json`, `blobs/`, `attestations/`, `incidents/`, `evidence/`, `wal/`) and Crew orchestration config **`.crew.json`** are strictly **read-only** for persona agents. `hooks/guard.js` covers cross-harness file tools (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `write_file`, `edit_file`, `create_file`, `search_replace`, `apply_patch`, `patch_file`) and shell tools (`Bash`, `shell`, `run_command`, `run_terminal_command`, `terminal`, `exec_command`, `shell_command`), normalizes paths against `..` traversal, and enforces symlink closure (`fs.realpathSync` with nearest-ancestor fallback plus `ln`/`ln -s` source argument inspection, `EL-01`). `RedLine` reads `.ai-audit/` strictly read-only to surface verification provenance and feed GRPO passive signals.
+  - At **default `full` level** (`EL-04`), `hooks/guard.js` blocks `GENERIC_SECRET` credential literals (alongside high-confidence provider secrets), `UNSAFE_SHELL` patterns (piped `curl|sh`, disabled TLS, `chmod 777`, `git --no-verify`), and `UNSAFE_CODE` TLS verification bypasses; viral copyleft license additions in `package.json`/`.redline.json` (without `reviewOverride`) are gated on `paranoid` mode or `REDLINE_STRICT_LICENSES=1`.
 - **Shared Lock-Free PM Intake Queue (`.rainmaker-inbox.jsonl`):**
-  - `RedLine` appends newly discovered compliance blockers (`policy-breach`, `license-trap`, `regulatory-gap`, `platform-rejection`) via single atomic `fs.appendFileSync` calls where every JSONL record is strictly **`< 4096` bytes** (`Buffer.byteLength(line, 'utf8') < 4096`) and **LF-only** (`\n`, zero `\r`).
+  - `RedLine` appends newly discovered compliance blockers (`policy-breach`, `license-trap`, `regulatory-gap`, `platform-rejection`) via `appendFileSafe()` from `lib/fs-safe.js` (`O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW` + `fstatSync` regular-file verification + `fsyncSync`) where every JSONL record is strictly **`< 4096` bytes** (`Buffer.byteLength(line, 'utf8') < 4096`) and **LF-only** (`\n`, zero `\r`).
   - **Only `RainMaker` (`Value Val`)** drains, triages, prioritizes, or rejects items from `.rainmaker-inbox.jsonl` into `.rainmaker.json`.
 - **Domain Floor Lock (Non-Cuttable Statutory/Policy Floors):**
   - Active viral copyleft traps (`GPL`/`AGPL`/`SSPL`/`BUSL`/`NonCommercial`/`UNLICENSED` in proprietary code), Privacy Policy contradictions on live telemetry/PII, missing mandatory GDPR/CCPA delete/consent flows, or hard App Store/Stripe rejection triggers are `Safe` / statutory floor violations (`isSafeGateFailure: true`). `RainMaker` may never cut them as "bloat"; they promote immediately to `P0-MUST-FIX` and trigger `[CREW-PUSHBACK ... severity=hard-block]` when challenged.
@@ -243,17 +248,18 @@ Action: Triage via Value Val or inspect .redline.json licensePolicy.
 
 ---
 
-## 7. Exact 8-Harness Manifest & Hermetic Installer Parity
+## 7. Exact 9-Harness Manifest & Hermetic Installer Parity
 
-Every persona repository ships all 8 harness bindings plus a hermetic `scripts/install-all.js` (`--dry-run`, `--check`, `--json`, `--no-pull`, zero shell interpolation / `shell: false`, `RT-GATE-10` safe `.cmd` shim resolution, `^[a-z0-9-]+$` Grok TOML merge, and superseded cache-version pruning):
+Every persona repository ships all 9 harness bindings (`claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor`) plus a hermetic `scripts/install-all.js` (`--dry-run`, `--check`, `--json`, `--pull` *[OFF by default]* / `--no-pull`, `--harness <id[,id...]>` / `--harnesses`, `--antigravity-mode=<skills|agents>` [`--antigravity-skills` / `--antigravity-agents`], `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize`, `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav`; `lib/fs-safe.js` `O_NOFOLLOW` staged atomic swaps; `RT-GATE-10` containment with `shell: false` and safe `.cmd` shim resolution; `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` Grok TOML merge; superseded cache-version pruning; and atomic `$CREW_CONFIG_DIR/registry/personas/redline.json` + `< 4096`B LF-only `presence.jsonl` registration):
 
 | # | Harness | Required Files |
 | :-: | :--- | :--- |
-| 1 | **Claude Code** | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/claude-hooks.json` |
-| 2 | **OpenAI Codex** | `.codex-plugin/plugin.json` |
-| 3 | **GitHub Copilot CLI** | `.github/plugin/plugin.json` *(no `hooks` key)*, `.github/copilot-instructions.md` |
-| 4 | **Grok CLI** | `.grok-plugin/marketplace.json` |
-| 5 | **Antigravity CLI** | `plugin.json` *(no `hooks` key)*, `skills/plugin.json` *(no `hooks` key)* |
-| 6 | **Gemini CLI** | `gemini-extension.json` (`contextFileName: "AGENTS.md"`) |
-| 7 | **Pi / Oh My Pi** | `pi-extension/package.json` (`{ "type": "module" }`), `pi-extension/index.js` *(ESM)* |
-| 8 | **OpenCode / Kilo Code** | `.opencode/plugins/redline.mjs` *(ESM)* |
+| 1 | **Claude Code** (`claude`) | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/claude-hooks.json` |
+| 2 | **OpenAI Codex** (`codex`) | `.codex-plugin/plugin.json` *(no `hooks` key; `skills: "./skills/"`)*, `skills/*/agents/openai.yaml`, `scripts/codex-config.js` *(legacy `config.toml` migration)* |
+| 3 | **GitHub Copilot CLI** (`copilot`) | `.github/plugin/plugin.json` *(no `hooks` key)*, `.github/copilot-instructions.md` |
+| 4 | **Grok CLI** (`grok`) | `.grok-plugin/marketplace.json` *(`plugins[0].source: "./"`)* |
+| 5 | **Antigravity CLI** (`antigravity`) | `plugin.json` *(no `hooks` key; `skills/plugin.json` MUST NOT exist)*, `scripts/antigravity-mode.js` *(default 1× `skills` mode vs 4× `agents` mode)* |
+| 6 | **Gemini CLI** (`gemini`) | `gemini-extension.json` (`contextFileName: "AGENTS.md"`) |
+| 7 | **Pi / Oh My Pi** (`pi`) | `pi-extension/package.json` (`{ "type": "module" }`), `pi-extension/index.js` *(ESM)* |
+| 8 | **OpenCode / Kilo Code** (`opencode`) | `.opencode/plugins/redline.mjs` *(ESM)* |
+| 9 | **Cursor** (`cursor`) | `.cursor-plugin/plugin.json` *(`hooks: "./hooks/cursor-hooks.json"`)*, `.cursor-plugin/marketplace.json`, `rules/redline.mdc`, `hooks/cursor-hooks.json`, `hooks/cursor-adapter.js`, `scripts/cursor-sync.js` |
