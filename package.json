@@ -12,7 +12,8 @@
   "bin": {
     "redline-sync": "./scripts/install-all.js",
     "redline-install-tools": "./scripts/install-tools.js",
-    "redline-audit": "./engine/legal-audit.js"
+    "redline-audit": "./engine/legal-audit.js",
+    "redline-laws": "./engine/laws-sync.js"
   },
   "files": [
     "AGENTS.md",
@@ -54,6 +55,8 @@
     "check:tools": "node scripts/install-tools.js --check",
     "install:tools": "node scripts/install-tools.js",
     "audit:legal": "node engine/legal-audit.js",
+    "laws:status": "node engine/laws-sync.js status --json",
+    "laws:sync": "node engine/laws-sync.js sync",
     "assets": "node scripts/build-assets.mjs"
   }
 }
