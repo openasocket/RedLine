@@ -48,19 +48,251 @@ const {
   resetMemory,
 } = require('./memory');
 
-const TRIGGER_RE = /^\s*(?:(\/(?:redline-memory|redline|jules|julian|julia))|([@$]redline))(?:\s+([\s\S]*))?$/i;
+const TRIGGER_RE = /^\s*(?:(\/(?:redline-memory|redline-web|redline|jules|julian|julia))|([@$]redline))(?:\s+([\s\S]*))?$/i;
 
 const HELP_TEXT = [
   'RedLine (Juris Jules — Julian <-> Julia) Commands:',
   '  /redline [lite|full|paranoid|off]           Set rigor level for this session',
   '  /redline persona julian|julia               Switch alter-ego persona',
   '  /redline license|policy|regulatory|review   Run live Zero-Noise compliance scan',
+  '  /redline web [<url>]                        Show authorization-gated 3-pass web privacy scan commands',
+  '  /redline laws [status|query <term>]         Inspect local synced privacy-law bundles offline',
   '  /redline memory [inspect|list|pin <id>|unpin <id>|edit <id> <text>|forget <id>|reset]',
   '  /redline crew                               Show 13-persona Crew ensemble & sibling stores',
   '  /redline share on|off                       Toggle repo-shared vs local-only .redline.json',
   '  /redline status | help                      Show compliance posture, memory, VIBES & Spark status',
   `Framing: ${FRAMING} (pre-flight risk readiness only — never formal legal counsel).`,
 ].join('\n');
+
+const HOOK_ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\u009b[0-?]*[ -/]*[@-~]/g;
+const HOOK_CTRL_RE = /[\x00-\x1f\x7f-\x9f]/g;
+const HOOK_WIRE_TAG_RE = /\[\s*(?:CREW|REDLINE)\s*[-_]\s*[A-Za-z0-9_-]+[^\]]*\]?/gi;
+const HOOK_SHELL_UNSAFE_RE = /['"`$\\;|&<>(){}\[\]]/g;
+const HOOK_METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.goog',
+  'metadata',
+  'instance-data',
+  'instance-data.ec2.internal',
+  'metadata.azure.internal',
+  'metadata.aws.internal',
+]);
+const MAX_HOOK_SUBCOMMAND_BYTES = 4096;
+
+function sanitizeHookText(raw, maxLen = 180) {
+  return String(raw || '')
+    .replace(HOOK_ANSI_RE, '')
+    .replace(HOOK_CTRL_RE, ' ')
+    .replace(HOOK_WIRE_TAG_RE, '[redacted-tag]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function isHookEnclaveActive(cfg, env = process.env) {
+  const safeEnv = env || process.env;
+  const truthy = (v) => /^(?:1|true|yes|on)$/i.test(String(v || '').trim());
+  if (truthy(safeEnv.REDLINE_ENCLAVE) || truthy(safeEnv.CREW_ENCLAVE)) {
+    return { active: true, reason: 'env enclave flag active' };
+  }
+  const tierRaw = String(
+    (cfg && cfg.compartment && cfg.compartment.tier) || 'commercial'
+  ).trim().toLowerCase();
+  if (REGULATED_TIERS.has(tierRaw)) {
+    return { active: true, reason: `regulated .redline.json compartment (${tierRaw})` };
+  }
+  return { active: false, reason: null };
+}
+
+function parseWebArgs(argsText) {
+  const trimmed = String(argsText || '').trim();
+  if (!trimmed) return { type: 'web', target: '', args: '' };
+  const parts = trimmed.split(/\s+/);
+  const firstNonFlag = parts.find((p) => p && !p.startsWith('-')) || '';
+  return { type: 'web', target: firstNonFlag, args: trimmed };
+}
+
+function parseLawsArgs(argsText) {
+  const trimmed = String(argsText || '').trim();
+  if (!trimmed) return { type: 'laws', op: 'status', args: '' };
+  const parts = trimmed.split(/\s+/);
+  const op = parts[0].toLowerCase();
+  const tail = trimmed.slice(parts[0].length).trim();
+  if (op === 'status' || op === 'query' || op === 'sync' || op === 'diff') {
+    return { type: 'laws', op, args: tail };
+  }
+  return {
+    type: 'invalid',
+    message: 'Usage: /redline laws [status|query <term>|sync|diff]',
+  };
+}
+
+function inspectWebTargetForGuidance(rawTarget) {
+  const cleaned = sanitizeHookText(rawTarget, 200).replace(HOOK_SHELL_UNSAFE_RE, '');
+  if (!cleaned) return { kind: 'none', safeUrl: '', isLoopback: false, blocked: false, note: '' };
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned)) {
+    return { kind: 'token', safeUrl: cleaned, isLoopback: false, blocked: false, note: 'Provide a full http(s):// URL.' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return { kind: 'invalid', safeUrl: '', isLoopback: false, blocked: true, note: 'Malformed URL; provide a valid http(s):// target.' };
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== 'http:' && proto !== 'https:') {
+    return { kind: 'blocked', safeUrl: '', isLoopback: false, blocked: true, note: `Unsupported scheme "${proto}" (only http: and https: are permitted).` };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const safePath = sanitizeHookText(parsed.pathname || '/', 80).replace(HOOK_SHELL_UNSAFE_RE, '') || '/';
+  const safeUrl = `${proto}//${parsed.host}${safePath === '/' ? '' : safePath}`;
+  if (HOOK_METADATA_HOSTS.has(host) || host.startsWith('169.254.') || host.startsWith('fe80:') || host.endsWith('.metadata.google.internal')) {
+    return { kind: 'blocked', safeUrl, isLoopback: false, blocked: true, note: 'Cloud metadata / link-local target is hard-blocked by SSRF defense.' };
+  }
+  const isLoopback = host === 'localhost' || host === '::1' || host === '127.0.0.1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  return {
+    kind: 'url',
+    safeUrl,
+    isLoopback,
+    blocked: false,
+    note: isLoopback
+      ? 'Loopback target (permitted by default without --authorized).'
+      : 'Non-loopback target (requires explicit --authorized or --scope-file <path>).',
+  };
+}
+
+function formatWebGuidance(parsed, cwd, env = process.env) {
+  const cfg = readLedger(cwd, env);
+  const enclave = isHookEnclaveActive(cfg, env);
+  const targetInfo = inspectWebTargetForGuidance(parsed && parsed.target);
+  const exampleTarget = targetInfo.kind === 'url' ? targetInfo.safeUrl : 'http://localhost:3000';
+  const authFlag = targetInfo.kind === 'url' && !targetInfo.isLoopback ? ' --authorized' : '';
+
+  const lines = [
+    'RedLine Web Privacy Scanner (On-Demand — Zero Hook Network I/O):',
+    `  Enclave Posture: ${enclave.active ? `BLOCKED (${enclave.reason}; live scans disabled, offline ruleset only)` : 'commercial (live scans opt-in via CLI)'}`,
+  ];
+  if (targetInfo.note) {
+    lines.push(`  Target Check: ${targetInfo.note}`);
+  }
+  if (!enclave.active && !targetInfo.blocked) {
+    lines.push(`  3-Pass Scan (JSON <= 8 KiB): node engine/web-scanner.js ${exampleTarget}${authFlag}`);
+    lines.push(`  TinFoil SARIF v2.1.0 Export: node engine/web-scanner.js ${exampleTarget}${authFlag} --format sarif --out .local/redline-web/scan.sarif`);
+  }
+  lines.push('  Offline Rules Blob (<= 8 KiB): node engine/web-rules-blob.js --enclave --format summary');
+  lines.push('  Skill Reference: skills/redline-web/SKILL.md');
+  lines.push(`Framing: ${FRAMING} (pre-flight risk readiness only — never formal legal counsel).`);
+  return lines.join('\n');
+}
+
+function parseLawsQueryArgs(argsText) {
+  const tokens = String(argsText || '').trim().split(/\s+/).filter(Boolean);
+  const opts = { law: null, domain: null, jurisdiction: null, severity: null, query: '' };
+  const freeTerms = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if ((t === '--law' || t === '--domain' || t === '--jurisdiction' || t === '--severity') && tokens[i + 1]) {
+      opts[t.slice(2)] = sanitizeHookText(tokens[i + 1], 48);
+      i += 1;
+    } else if (/^--(law|domain|jurisdiction|severity)=/.test(t)) {
+      const eq = t.indexOf('=');
+      opts[t.slice(2, eq)] = sanitizeHookText(t.slice(eq + 1), 48);
+    } else if (!t.startsWith('-')) {
+      freeTerms.push(t);
+    }
+  }
+  opts.query = sanitizeHookText(freeTerms.join(' '), 120);
+  return opts;
+}
+
+function capHookOutput(text, maxBytes = MAX_HOOK_SUBCOMMAND_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const suffix = '\n... (truncated to stay <= 4 KiB; run node engine/laws-sync.js --json for full bounded JSON)';
+  const limit = Math.max(256, maxBytes - Buffer.byteLength(suffix, 'utf8'));
+  let out = text;
+  while (Buffer.byteLength(out, 'utf8') > limit && out.length > 0) {
+    out = out.slice(0, Math.floor(out.length * 0.85));
+  }
+  return out.trimEnd() + suffix;
+}
+
+function formatLawsResponse(parsed, cwd, env = process.env) {
+  const cfg = readLedger(cwd, env);
+  const enclave = isHookEnclaveActive(cfg, env);
+  const op = (parsed && parsed.op) || 'status';
+
+  if (op === 'sync') {
+    const lines = [
+      'RedLine Official Privacy Laws Sync (On-Demand — Never Auto-Executed From Hooks):',
+      `  Enclave Posture: ${enclave.active ? `ACTIVE (${enclave.reason}; remote sync hard-blocked)` : 'commercial (explicit user-invoked sync only)'}`,
+      enclave.active
+        ? '  Air-Gapped Sync: node engine/laws-sync.js sync --enclave --source-dir <local-mirror-dir>'
+        : '  Online Sync:     node engine/laws-sync.js sync',
+      '  Offline Status:  node engine/laws-sync.js status --enclave --json',
+      `Framing: ${FRAMING} (pre-flight risk readiness only — never formal legal counsel).`,
+    ];
+    return lines.join('\n');
+  }
+
+  if (op === 'diff') {
+    return [
+      'RedLine Privacy Laws Offline Diff (Zero Hook Network I/O):',
+      '  Command: node engine/laws-sync.js diff --law <id> --from <verA> --to <verB> --enclave --json',
+      `Framing: ${FRAMING} (pre-flight risk readiness only — never formal legal counsel).`,
+    ].join('\n');
+  }
+
+  const lawsSync = require('../engine/laws-sync');
+
+  if (op === 'query') {
+    const qOpts = parseLawsQueryArgs(parsed && parsed.args);
+    const res = lawsSync.queryPrivacyLaws({
+      root: cwd,
+      env,
+      enclave: enclave.active,
+      law: qOpts.law,
+      domain: qOpts.domain,
+      jurisdiction: qOpts.jurisdiction,
+      severity: qOpts.severity,
+      query: qOpts.query,
+      limit: 5,
+    });
+    const lines = [
+      `RedLine Privacy Laws Offline Query (networkIo=false | status=${res.status} | matches=${res.totalMatches || 0}):`,
+    ];
+    if (Array.isArray(res.results) && res.results.length > 0) {
+      for (const item of res.results) {
+        const cid = sanitizeHookText(item.id || item.controlId || 'control', 48);
+        const lawId = sanitizeHookText(item.law || item.lawId || '', 32);
+        const sev = sanitizeHookText(item.severity || '', 16);
+        const summary = sanitizeHookText(item.summary || item.title || '', 140);
+        lines.push(`  - [${cid}] (${lawId}${sev ? ` · ${sev}` : ''}) ${summary}`);
+      }
+    } else if (res.status === 'unsynced') {
+      lines.push('  No local privacy-laws bundle synced yet. Run `node engine/laws-sync.js sync` (or `--source-dir <mirror>` in enclave).');
+    } else {
+      lines.push('  No matching controls found for the supplied filter.');
+    }
+    lines.push('  CLI: node engine/laws-sync.js query --query "<term>" --enclave --json');
+    lines.push(`Framing: ${FRAMING} (pre-flight risk readiness only — never formal legal counsel).`);
+    return capHookOutput(lines.join('\n'));
+  }
+
+  // Default: status (100% offline, < 50ms)
+  const st = lawsSync.getPrivacyLawsStatus({ root: cwd, env, enclave: enclave.active });
+  const lines = [
+    `RedLine Privacy Laws Status (Offline — networkIo=${Boolean(st.networkIo)}):`,
+    `  Dataset: ${st.dataset || 'privacy-laws'} | Status: ${st.status} | Synced: ${st.syncedCount}/${st.availableCount} | Stale: ${st.staleCount} (maxAgeDays=${st.maxAgeDays})`,
+    `  Last Synced: ${st.lastSyncedAt || 'never'} | Enclave: ${enclave.active ? `active (${enclave.reason})` : 'off'}`,
+    '  Offline Query: node engine/laws-sync.js query --domain gdpr --query consent --enclave --json',
+    enclave.active
+      ? '  Air-Gapped Sync: node engine/laws-sync.js sync --enclave --source-dir <local-mirror-dir>'
+      : '  User-Invoked Sync: node engine/laws-sync.js sync',
+    `Framing: ${FRAMING} (pre-flight risk readiness only — never formal legal counsel).`,
+  ];
+  return capHookOutput(lines.join('\n'));
+}
 
 function parseMemoryArgs(argsText) {
   const trimmed = String(argsText || '').trim();
@@ -117,7 +349,7 @@ function parseCommand(rawPrompt) {
     if (_rToks.length === 1 && (_rSub === 'on' || _rSub === 'enable')) return { type: 'on' };
     if (_rToks.length === 1 && _rSub === 'disable') return { type: 'off' };
     if (_rToks.length === 1 && _rSub === 'status') return { action: 'status' };
-    const _knownRedline = new Set(['lite','full','paranoid','ultra','off','on','enable','disable','status','persona','julian','julia','review','license','privacy','ip','enclave','brief','crew','share','memory','signoff','waive']);
+    const _knownRedline = new Set(['lite','full','paranoid','ultra','off','on','enable','disable','status','persona','julian','julia','review','license','privacy','ip','enclave','brief','crew','share','memory','signoff','waive','web','laws']);
     if (_rToks.length >= 2 && !_knownRedline.has(_rSub)) return { action: 'oneshot', prompt: _rRest };
     const _rLvl = normalizeLevel(_rSub);
     if (_rToks.length >= 2 && _rLvl && _rLvl !== 'off') return { action: 'oneshot', level: _rLvl, prompt: _rRest.slice(_rToks[0].length).trim() };
@@ -134,6 +366,9 @@ function parseCommand(rawPrompt) {
 
   if (trigger === '/redline-memory') {
     return parseMemoryArgs(rest);
+  }
+  if (trigger === '/redline-web') {
+    return parseWebArgs(rest);
   }
 
   if ((trigger === '/julian' || trigger === '/julia') && !rest) {
@@ -167,6 +402,12 @@ function parseCommand(rawPrompt) {
   }
   if (verb === 'license' || verb === 'policy' || verb === 'regulatory' || verb === 'review') {
     return { type: verb, args: tail };
+  }
+  if (verb === 'web') {
+    return parseWebArgs(tail);
+  }
+  if (verb === 'laws') {
+    return parseLawsArgs(tail);
   }
   if (verb === 'memory') {
     return parseMemoryArgs(tail);
@@ -346,6 +587,14 @@ function handleSubcommand(parsed, cwd = process.cwd(), sessionId = '', env = pro
       regulatoryReport: full.regulatory,
     });
     return review.text;
+  }
+
+  if (parsed.type === 'web') {
+    return formatWebGuidance(parsed, cwd, env);
+  }
+
+  if (parsed.type === 'laws') {
+    return formatLawsResponse(parsed, cwd, env);
   }
 
   if (parsed.type === 'memory') {
@@ -586,8 +835,12 @@ module.exports = {
   HELP_TEXT,
   parseCommand,
   parseMemoryArgs,
+  parseWebArgs,
+  parseLawsArgs,
   resolveMemoryScopeOptions,
   formatStatusReport,
+  formatWebGuidance,
+  formatLawsResponse,
   handleSubcommand,
   handlePromptInput,
 };
