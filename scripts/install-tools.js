@@ -22,7 +22,7 @@ const { FRAMING, homeDir } = require('../hooks/lib');
 
 const MAX_JSON_OUTPUT_BYTES = 8192;
 
-const VALID_CATEGORIES = Object.freeze(new Set(['sbom', 'license', 'core', 'optional', 'all']));
+const VALID_CATEGORIES = Object.freeze(new Set(['sbom', 'license', 'web', 'core', 'optional', 'all']));
 const CORE_CATEGORIES = Object.freeze(new Set(['sbom', 'license']));
 
 const SCRUBBED_ENV_KEYS = Object.freeze(new Set([
@@ -84,6 +84,13 @@ const TOOL_CATALOG = Object.freeze({
     optional: true,
     binaries: Object.freeze(['scancode']),
     description: 'Deep source license & copyright scanner (optional)',
+  }),
+  playwright: Object.freeze({
+    id: 'playwright',
+    category: 'web',
+    optional: true,
+    binaries: Object.freeze(['playwright']),
+    description: 'Headless Chromium browser automation for live web privacy scanning (optional)',
   }),
 });
 
@@ -190,11 +197,36 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
       Object.freeze({ manager: 'pip', args: Object.freeze(['-m', 'pip', 'install', '--user', 'scancode-toolkit']) }),
     ]),
   }),
+  playwright: Object.freeze({
+    homepage: 'https://playwright.dev/',
+    darwin: Object.freeze([
+      Object.freeze({
+        manager: 'npm',
+        args: Object.freeze(['install', '-g', 'playwright']),
+        note: 'Run `playwright install chromium` afterward to provision the headless Chromium binary.',
+      }),
+    ]),
+    linux: Object.freeze([
+      Object.freeze({
+        manager: 'npm',
+        args: Object.freeze(['install', '-g', 'playwright']),
+        note: 'Run `playwright install chromium` afterward to provision the headless Chromium binary.',
+      }),
+    ]),
+    win32: Object.freeze([
+      Object.freeze({
+        manager: 'npm',
+        args: Object.freeze(['install', '-g', 'playwright']),
+        note: 'Run `playwright install chromium` afterward to provision the headless Chromium binary.',
+      }),
+    ]),
+  }),
 });
 
 const PACKAGE_MANAGER_BINARIES = Object.freeze({
   brew: Object.freeze(['brew']),
   cargo: Object.freeze(['cargo']),
+  npm: Object.freeze(['npm']),
   uv: Object.freeze(['uv']),
   pipx: Object.freeze(['pipx']),
   pip: Object.freeze(['python3', 'python', 'py']),
@@ -312,7 +344,7 @@ function selectTargetTools({ tools = [], categories = [], defaultScope = 'core' 
 
   for (const cat of categories) {
     if (!VALID_CATEGORIES.has(cat)) {
-      throw new Error(`Unknown category "${cat}". Valid categories: sbom, license, core, optional, all`);
+      throw new Error(`Unknown category "${cat}". Valid categories: sbom, license, web, core, optional, all`);
     }
   }
 
@@ -704,7 +736,7 @@ function printUsage() {
     'Options:',
     '  --check, --list                 Show installed vs. missing status for all RedLine CLIs',
     '  --dry-run                       Preview exact install plan without installing anything',
-    '  --category <list>               Filter: sbom, license, core (default for install), optional, all',
+    '  --category <list>               Filter: sbom, license, web, core (default for install), optional, all',
     '  --tools <id[,id...]>            Select specific tool IDs only (comma-separated)',
     '  --platform <darwin|linux|win32> Override OS target for --dry-run / --check inspection',
     '  --no-sudo                       Skip Linux root package managers (use user-space managers only)',
@@ -715,6 +747,7 @@ function printUsage() {
     'Supported tools:',
     '  sbom:     syft, trivy',
     '  license:  cargo-deny, reuse',
+    '  web:      playwright (optional; headless Chromium for engine/web-scanner.js)',
     '  optional: scancode-toolkit (binary: scancode)',
     '',
     'Note: RedLine NEVER silently installs tools during hooks or audits; this CLI is strictly opt-in.',

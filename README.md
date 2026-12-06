@@ -110,19 +110,22 @@ The core ruleset in [`AGENTS.md`](AGENTS.md) (`<= 110` lines) is mirrored verbat
 | `/redline-regulatory` | [`skills/redline-regulatory/SKILL.md`](skills/redline-regulatory/SKILL.md) | Audit / PR-sync | **Branch 3 — Regulatory & Platform Pre-Flight:** Verifies consent gates, export/cascading-delete paths, retention TTLs, COPPA/age gates, Apple App Store (3.1.1, 5.1.1(v)), Google Play Data Safety, and Stripe billing/restricted/webhook rules. |
 | `/redline-review` | [`skills/redline-review/SKILL.md`](skills/redline-review/SKILL.md) | Writer (`.redline.json` + inbox) | Emits canonical `[REDLINE-REVIEW]` (`CLEAR \| HOLD \| BLOCK`) and `[CREW-PUSHBACK]` envelopes, updates `.redline.json`, and appends `BLOCK` findings (`<4096B` LF-only) to `.rainmaker-inbox.jsonl`. |
 | `/redline-memory` | [`skills/redline-memory/SKILL.md`](skills/redline-memory/SKILL.md) | Memory Inspector | Inspects, pins, edits, forgets, or resets `$CREW_CONFIG_DIR` 3-Tier Memory while enforcing the Hard Compliance Compartment Wall and Anti-Memory-Poisoning Gate. |
+| `/redline-web` | [`skills/redline-web/SKILL.md`](skills/redline-web/SKILL.md) | On-demand Web / Laws | Guides authorization-gated 3-pass web privacy scans (`engine/web-scanner.js`), exportable rules blobs (`engine/web-rules-blob.js`), and offline official privacy-law lookups (`engine/laws-sync.js`). |
 | `@redline` | [`agents/redline.md`](agents/redline.md) | Writer specialist | Full pre-flight Legal, Privacy & Platform Policy subagent for multi-agent swarms and compliance fixes. |
 | `@redline-auditor` | [`agents/redline-auditor.md`](agents/redline-auditor.md) | **Read-only** auditor | Strictly read-only compliance, license, and policy-parity subagent (modifies no product source files). |
 | Cursor rule | [`rules/redline.mdc`](rules/redline.mdc) | Harness rule | Compact Cursor IDE/CLI ruleset synced to `~/.cursor/rules/redline.mdc`. |
 
 ### Slash Triggers, Subcommands & Store Sharing
 
-- **Triggers & aliases:** `/redline`, `/jules`, `/julian`, `/julia`, `/juris`, `@redline`, `$redline`, `/redline-memory`, plus whole-Crew `/crew on|off|status`.
+- **Triggers & aliases:** `/redline`, `/jules`, `/julian`, `/julia`, `/juris`, `@redline`, `$redline`, `/redline-memory`, `/redline-web`, plus whole-Crew `/crew on|off|status`.
 - **Subcommands:**
   - `on|enable`, `off|disable`, `lite|full|paranoid|ultra` (`ultra` normalizes to `paranoid`)
   - `<prompt>` or `<level> <prompt>` — turn-scoped one-shot invocation
   - `status`, `help`, `crew`
   - `persona julian|julia` (or bare `/julian`, `/julia`)
   - `policy`, `license`, `regulatory`, `review` — run live Zero-Noise deterministic scans
+  - `web [<url>]` (or `/redline-web [<url>]`) — emit compact on-demand 3-pass web privacy scanner & SARIF commands (zero hook network I/O)
+  - `laws [status|query <term>|sync|diff]` — inspect or query local SHA-256-verified privacy-law bundles offline (`< 50ms`, zero hook network I/O)
   - `memory [inspect|list|pin <id>|unpin <id>|edit <id> <text>|forget <id>|reset [--all]]`
   - `share on|off` — toggle repo-shared `.redline.json` (default) vs local-only mode:
     - **`/redline share off`** moves the store to `${XDG_CONFIG_HOME:-~/.config}/redline/projects/<repo>-<hash>.json` (`0o600`), runs `git rm --cached -f .redline.json`, and adds `.redline.json` to `.git/info/exclude`.
@@ -233,12 +236,41 @@ Policy/license/regulatory deltas: 0 policy delta(s); 0 license delta(s); 0 regul
 Counsel escalations: None blocking; consult qualified legal counsel for final binding Terms/Privacy sign-off prior to commercial launch.
 ```
 
+### Privacy-Law Indexer, Exportable Rules Blob & 3-Pass Web Privacy Scanner
+
+RedLine ships three zero-dependency compliance engines (`engine/laws-sync.js`, `engine/web-rules-blob.js`, and `engine/web-scanner.js`) that keep default stdout strictly `<= 8 KiB` and enforce enclave, authorization, and SSRF fail-closed gates:
+
+- **Official Privacy-Law Indexer (`engine/laws-sync.js`):** Downloads and SHA-256-verifies official eCFR (HIPAA, COPPA, FTC Safeguards), EUR-Lex (GDPR, EU AI Act, ePrivacy), US state privacy, and platform-policy control bundles into `$CREW_CONFIG_DIR/datasets/privacy-laws/`. `status`, `query`, and `diff` run 100% offline/enclave-safe; `sync` is user-invoked only and hard-blocked in enclaves unless `--source-dir <local-mirror>` is supplied.
+- **Exportable Web-Privacy Rules Data Blob (`engine/web-rules-blob.js`):** Emits a deterministic `schemaVersion: 1` ruleset (`REDLINE-WEB-001`..`REDLINE-WEB-012`) mapping tracker/SDK signatures, cookie security checks, `Sec-GPC: 1` / header rules, and policy-surface patterns to statutory controls for `TinFoil`, `Hipster`, Playwright/Lighthouse CI, and `engine/web-scanner.js`.
+- **Authorization-Gated 3-Pass Privacy Web Scanner (`engine/web-scanner.js`):** Runs **Pass 1** (pre-consent trackers, cookies, storage, cookie flags), **Pass 2** (`Sec-GPC: 1`, `/.well-known/gpc.json`, privacy headers), and **Pass 3** (live Privacy/Cookie/Terms policy-matches-site drift). Loopback targets (`localhost`, `127.0.0.1`, `::1`) are permitted by default; non-loopback targets fail closed without explicit `--authorized` or `--scope-file <path>`. Enclaves (`--enclave`, `REDLINE_ENCLAVE=1`, `CREW_ENCLAVE=1`, regulated `.redline.json`), non-`http(s):` schemes, redirects, DNS rebinding, and cloud metadata / link-local ranges are always hard-blocked. Uses optional headless Chromium (`shell: false`, scrubbed env, `--use-mock-keychain`, `--password-store=basic`) with a built-in zero-dependency HTTP/HTML fallback, fences all fetched web content in `<untrusted_external_human_data source="web-target" untrusted_data="true">`, and exports **TinFoil-compatible SARIF v2.1.0** (`--format sarif --out .local/redline-web/scan.sarif`).
+
+```bash
+# Inspect local privacy-law bundles & query controls offline (enclave-safe, <= 8 KiB)
+node engine/laws-sync.js status --enclave --json
+node engine/laws-sync.js query --domain gdpr --query consent --enclave --json
+node engine/laws-sync.js sync                                 # explicit user-invoked online refresh
+
+# Export structured web-privacy ruleset summary or full blob for TinFoil / CI
+node engine/web-rules-blob.js --enclave --format summary
+node engine/web-rules-blob.js --out .local/redline-web/web-privacy-rules.json
+
+# Run 3-pass web privacy scan (loopback default; non-loopback requires --authorized or --scope-file)
+node engine/web-scanner.js http://localhost:3000
+node engine/web-scanner.js https://your-authorized-site.example --authorized --format sarif --out .local/redline-web/scan.sarif
+
+# Check optional local SBOM/license/browser CLI readiness (never auto-installed)
+node scripts/install-tools.js --check --json
+node scripts/install-tools.js --category web                  # optional Playwright install
+```
+
 ### Interactive Slash Workflows
 
 ```text
 /redline Audit package-lock.json and PRIVACY.md before launch   # One-shot turn; returns to standby after
 /redline on                                                      # Enable RedLine for this session
 /redline license                                                 # Live Zero-Noise SPDX & attribution scan
+/redline web https://your-authorized-site.example                # Compact on-demand 3-pass web scan & SARIF commands
+/redline laws status                                             # Offline privacy-law bundle & staleness check
 /redline-memory inspect                                          # Inspect $CREW_CONFIG_DIR 3-Tier Memory buckets
 /redline share off                                               # Move .redline.json to local 0o600 config + git exclude
 ```

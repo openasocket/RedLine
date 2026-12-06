@@ -1927,10 +1927,11 @@ function registerPersonaPresence(opts = {}) {
   assertRealOrMissingNoSymlink(descriptorPath, 'persona descriptor');
   assertRealOrMissingNoSymlink(presencePath, 'presence log');
 
-  // Strip repo-local installerTargets before writing drop-in descriptor so Rust
+  // Strip repo-local installerTargets and tooling before writing drop-in descriptor so Rust
   // #[serde(deny_unknown_fields)] in registry_discovery.rs accepts it cleanly.
   const dropInDescriptor = { ...manifest };
   delete dropInDescriptor.installerTargets;
+  delete dropInDescriptor.tooling;
 
   atomicWriteFileSafe(descriptorPath, JSON.stringify(dropInDescriptor, null, 2) + '\n', {
     mode: 0o600,

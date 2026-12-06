@@ -31,11 +31,17 @@
     "redline-license",
     "redline-regulatory",
     "redline-review",
-    "redline-memory"
+    "redline-memory",
+    "redline-web"
   ],
   "memoryNamespace": "memory/agents/redline",
   "enclaveAware": true,
   "installerScript": "scripts/install-all.js",
+  "tooling": {
+    "lawsSync": "engine/laws-sync.js",
+    "webScanner": "engine/web-scanner.js",
+    "webRulesBlob": "engine/web-rules-blob.js"
+  },
   "installerTargets": {
     "schemaVersion": 1,
     "flag": "--harness",

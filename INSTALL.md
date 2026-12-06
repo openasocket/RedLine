@@ -67,7 +67,7 @@ All paths honor standard environment overrides (`$HOME`, `$CLAUDE_CONFIG_DIR`, `
 
 ## Skill Distribution & Automatic Pruning
 
-- **Plugin-based layout:** RedLine ships all 6 skills (`skills/redline*`) inside each harness's plugin/extension tree (and mirrors them into `~/.cursor/skills/` for Cursor). Standalone per-harness skill mirroring (`--mirror-skills`) is not required for RedLine's plugin-based layout.
+- **Plugin-based layout:** RedLine ships all 7 skills (`skills/redline*`, including on-demand `skills/redline-web`) inside each harness's plugin/extension tree (and mirrors them into `~/.cursor/skills/` for Cursor). Standalone per-harness skill mirroring (`--mirror-skills`) is not required for RedLine's plugin-based layout.
 - **Automatic cleanup:** Every live sync prunes superseded cache versions under Claude Code and OpenAI Codex (including orphaned `plugin-install-*` temp directories) as well as duplicate Grok plugin folders and stale registry keys, while leaving sibling Crew plugins untouched.
 
 ## Installer Safety Guarantees
@@ -115,6 +115,41 @@ node scripts/install-all.js --harness opencode
 # Cursor (recommended via installer for rules, skills, agents, and idempotent hooks.json merge)
 node scripts/install-all.js --harness cursor
 ```
+
+## Optional Local Audit, Privacy-Laws & Web-Scanner Tools
+
+RedLine's core scanners and engines require zero npm dependencies, and hooks never auto-install external binaries. To inspect or opt into optional local CLIs (SBOM, license, and headless Chromium web scanning):
+
+```bash
+# Check installed vs. missing local tools (sbom, license, optional scancode-toolkit, optional web playwright)
+node scripts/install-tools.js --check --json
+
+# Preview or install optional Playwright for headless Chromium capture in engine/web-scanner.js
+# (engine/web-scanner.js also includes a built-in zero-dependency HTTP/HTML fallback)
+node scripts/install-tools.js --category web --dry-run
+node scripts/install-tools.js --category web
+```
+
+### Privacy Laws (`engine/laws-sync.js`), Rules Blob (`engine/web-rules-blob.js`) & Web Scanner (`engine/web-scanner.js`)
+
+- **Offline / Enclave-Safe Law Lookups (`/redline laws status`, `/redline laws query <term>`):**
+  ```bash
+  node engine/laws-sync.js status --enclave --json
+  node engine/laws-sync.js query --domain gdpr --query consent --enclave --json
+  # Explicit user-invoked sync (hard-blocked in enclave unless --source-dir <local-mirror> is provided):
+  node engine/laws-sync.js sync
+  ```
+- **Exportable Web-Privacy Rules Blob (TinFoil / Hipster / CI):**
+  ```bash
+  node engine/web-rules-blob.js --enclave --format summary
+  node engine/web-rules-blob.js --out .local/redline-web/web-privacy-rules.json
+  ```
+- **3-Pass Privacy Web Scanner & TinFoil SARIF v2.1.0 Integration (`/redline web <url>`):**
+  - Loopback targets (`localhost`, `127.0.0.1`, `::1`) are allowed by default; non-loopback targets fail closed unless explicit `--authorized` or `--scope-file <path>` is passed. Enclaves and cloud-metadata / link-local SSRF targets are always hard-blocked.
+  ```bash
+  node engine/web-scanner.js http://localhost:3000
+  node engine/web-scanner.js https://your-authorized-site.example --authorized --format sarif --out .local/redline-web/scan.sarif
+  ```
 
 ## Standby Posture, Activation & Uninstall
 
