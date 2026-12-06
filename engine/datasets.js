@@ -61,8 +61,57 @@ const CREW_CLI_TIMEOUT_MS = 5000;
 const SUPPORTED_DATASETS = Object.freeze([
   'spdx-osadl-licenses',
   'compliance-rubrics',
+  'privacy-laws',
 ]);
 const SUPPORTED_DATASET_SET = new Set(SUPPORTED_DATASETS);
+
+const DEFAULT_LAWS_MAX_AGE_DAYS = 90;
+
+const PRIVACY_LAW_DOMAINS = Object.freeze([
+  'gdpr',
+  'ccpa',
+  'hipaa',
+  'coppa',
+  'eu-ai-act',
+  'eprivacy',
+  'ftc-safeguards',
+  'us-state-privacy',
+  'apple-app-store',
+  'google-play',
+  'stripe-restricted',
+]);
+const PRIVACY_LAW_DOMAIN_SET = new Set(PRIVACY_LAW_DOMAINS);
+
+const PRIVACY_LAW_DOMAIN_ALIASES = Object.freeze({
+  gdpr: 'gdpr',
+  'eu-gdpr': 'gdpr',
+  ccpa: 'ccpa',
+  cpra: 'ccpa',
+  'ccpa-cpra': 'ccpa',
+  hipaa: 'hipaa',
+  coppa: 'coppa',
+  'eu-ai-act': 'eu-ai-act',
+  'eu-ai': 'eu-ai-act',
+  'ai-act': 'eu-ai-act',
+  eprivacy: 'eprivacy',
+  'e-privacy': 'eprivacy',
+  'ftc-safeguards': 'ftc-safeguards',
+  safeguards: 'ftc-safeguards',
+  'us-state-privacy': 'us-state-privacy',
+  vcdpa: 'us-state-privacy',
+  cpa: 'us-state-privacy',
+  ctdpa: 'us-state-privacy',
+  tdpsa: 'us-state-privacy',
+  'apple-app-store': 'apple-app-store',
+  'app-store': 'apple-app-store',
+  apple: 'apple-app-store',
+  ios: 'apple-app-store',
+  'google-play': 'google-play',
+  'play-store': 'google-play',
+  android: 'google-play',
+  'stripe-restricted': 'stripe-restricted',
+  stripe: 'stripe-restricted',
+});
 
 const COMPLIANCE_DOMAINS = Object.freeze([
   'gdpr',
@@ -118,8 +167,18 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const CONTROL_CHAR_RE = /[\r\n\0]/;
 const WINDOWS_BATCH_EXT_RE = /\.(cmd|bat)$/i;
 const INLINE_SECRET_ASSIGN_RE =
-  /(\b(?:password|passwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|session[_-]?token|token|jwt|bearer)\b\s*[:=]\s*["'`]?)([^\s"'`,;]{8,})(["'`]?)/gi;
-const BEARER_SPACE_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
+  /(\b(?:password|passwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|session[_-]?token|token|jwt|bearer)\b\s*[:=]\s*["'`]?)([^\s"'`,;<>]{8,})(["'`]?)/gi;
+const AUTH_HEADER_SPACE_RE = /(\b(?:Bearer|Basic)\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
+const VENDOR_AND_JWT_SECRET_RE = new RegExp(
+  '\\b(?:sk|rk|pk)_test_[A-Za-z0-9]{16,}\\b|' +
+    '\\b(?:whsec|glpat|sbp|hf)_[A-Za-z0-9_-]{16,}\\b|' +
+    '\\bsq0(?:atp|csp)-[A-Za-z0-9_-]{16,}\\b|' +
+    '\\bSG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}\\b|' +
+    '\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b',
+  'g'
+);
+const FENCED_ENVELOPE_RE =
+  /^(<untrusted_external_human_data\s+source="[a-z0-9_-]+"\s+untrusted_data="true">)([\s\S]*)(<\/untrusted_external_human_data>)$/;
 
 const ALLOWED_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.allowedSpdx.map((s) => s.toLowerCase()));
 const REVIEW_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.reviewRequiredSpdx.map((s) => s.toLowerCase()));
@@ -184,6 +243,153 @@ const BUILTIN_FALLBACK_CORE = Object.freeze({
   }),
 });
 
+const PRIVACY_LAWS_FALLBACK_CITATIONS = Object.freeze([
+  Object.freeze({
+    id: 'GDPR-ART-6',
+    statute: 'GDPR',
+    jurisdiction: 'EU',
+    domain: 'gdpr',
+    article: 'Art. 6 / Art. 7',
+    effectiveDate: '2018-05-25',
+    lastAmended: '2016-05-04',
+    technicalCheck: 'opt-in-consent-gate',
+    severity: 'P0-BLOCK',
+    summary: 'Gate non-essential cookies and telemetry behind explicit opt-in consent and document lawful basis.',
+  }),
+  Object.freeze({
+    id: 'GDPR-ART-17',
+    statute: 'GDPR',
+    jurisdiction: 'EU',
+    domain: 'gdpr',
+    article: 'Art. 17 / Art. 20 / Art. 5(1)(e)',
+    effectiveDate: '2018-05-25',
+    lastAmended: '2016-05-04',
+    technicalCheck: 'dsar-cascade-delete',
+    severity: 'P0-BLOCK',
+    summary: 'Wire account export, cascade delete across primary stores and subprocessors, and retention TTLs.',
+  }),
+  Object.freeze({
+    id: 'CCPA-1798-120',
+    statute: 'CCPA-CPRA',
+    jurisdiction: 'US-CA',
+    domain: 'ccpa',
+    article: 'Cal. Civ. Code § 1798.120',
+    effectiveDate: '2020-01-01',
+    lastAmended: '2023-01-01',
+    technicalCheck: 'gpc-opt-out-sale-share',
+    severity: 'P0-BLOCK',
+    summary: 'Honor Sec-GPC: 1 browser signals and expose Do Not Sell or Share opt-out controls.',
+  }),
+  Object.freeze({
+    id: 'HIPAA-164-312',
+    statute: 'HIPAA',
+    jurisdiction: 'US-Federal',
+    domain: 'hipaa',
+    article: '45 CFR §§ 164.312, 164.502',
+    effectiveDate: '2003-04-14',
+    lastAmended: '2024-06-25',
+    technicalCheck: 'phi-disclosure-baa-boundary',
+    severity: 'P0-BLOCK',
+    summary: 'Isolate ePHI with encryption/audit controls and block PHI transmission to non-BAA vendors.',
+  }),
+  Object.freeze({
+    id: 'COPPA-312-5',
+    statute: 'COPPA',
+    jurisdiction: 'US-Federal',
+    domain: 'coppa',
+    article: '16 CFR § 312.5',
+    effectiveDate: '2000-04-21',
+    lastAmended: '2025-06-23',
+    technicalCheck: 'verifiable-parental-consent',
+    severity: 'P0-BLOCK',
+    summary: 'Obtain verifiable parental consent and apply age gating before collecting data from children under 13.',
+  }),
+  Object.freeze({
+    id: 'EUAI-ART-50',
+    statute: 'EU-AI-Act',
+    jurisdiction: 'EU',
+    domain: 'eu-ai-act',
+    article: 'Regulation (EU) 2024/1689 Art. 50',
+    effectiveDate: '2024-08-01',
+    lastAmended: '2024-07-12',
+    technicalCheck: 'ai-transparency-disclosure',
+    severity: 'P1-HOLD',
+    summary: 'Label AI interactions and synthetic outputs, disclose LLM subprocessors, and verify model licenses.',
+  }),
+  Object.freeze({
+    id: 'EPRIV-ART-5-3',
+    statute: 'ePrivacy',
+    jurisdiction: 'EU',
+    domain: 'eprivacy',
+    article: 'Directive 2002/58/EC Art. 5(3)',
+    effectiveDate: '2002-07-31',
+    lastAmended: '2009-11-25',
+    technicalCheck: 'cookie-terminal-storage-opt-in',
+    severity: 'P0-BLOCK',
+    summary: 'Require prior opt-in consent before storing or reading non-essential cookies or device storage.',
+  }),
+  Object.freeze({
+    id: 'FTCSAF-314-4',
+    statute: 'FTC-Safeguards',
+    jurisdiction: 'US-Federal',
+    domain: 'ftc-safeguards',
+    article: '16 CFR § 314.4',
+    effectiveDate: '2003-05-23',
+    lastAmended: '2024-05-13',
+    technicalCheck: 'customer-info-encryption-mfa',
+    severity: 'P0-BLOCK',
+    summary: 'Enforce encryption, MFA, and access controls for customer information and 30-day FTC breach notice.',
+  }),
+  Object.freeze({
+    id: 'USSTATE-OPT-OUT',
+    statute: 'US-State-Privacy',
+    jurisdiction: 'US-State',
+    domain: 'us-state-privacy',
+    article: 'VCDPA / CPA / CTDPA / TDPSA',
+    effectiveDate: '2023-01-01',
+    lastAmended: '2025-01-01',
+    technicalCheck: 'universal-opt-out-mechanism-gpc',
+    severity: 'P0-BLOCK',
+    summary: 'Honor universal opt-out signals and require opt-in consent for sensitive personal data.',
+  }),
+  Object.freeze({
+    id: 'APPLE-5-1-1V',
+    statute: 'Apple-App-Store',
+    jurisdiction: 'Platform-Apple',
+    domain: 'apple-app-store',
+    article: 'Guideline 5.1.1(v) / 5.1.2(i)',
+    effectiveDate: '2022-06-30',
+    lastAmended: '2025-01-01',
+    technicalCheck: 'in-app-account-delete',
+    severity: 'P0-BLOCK',
+    summary: 'Provide in-app account deletion, ATT prompt before IDFA, and accurate PrivacyInfo.xcprivacy.',
+  }),
+  Object.freeze({
+    id: 'GPLAY-DATA-SAFETY',
+    statute: 'Google-Play',
+    jurisdiction: 'Platform-Google',
+    domain: 'google-play',
+    article: 'Play User Data & Data Safety Policy',
+    effectiveDate: '2022-07-20',
+    lastAmended: '2025-01-01',
+    technicalCheck: 'play-data-safety-sdk-parity',
+    severity: 'P0-BLOCK',
+    summary: 'Match Play Data Safety declarations to SDK data collection and provide account deletion.',
+  }),
+  Object.freeze({
+    id: 'STRIPE-RESTRICTED-01',
+    statute: 'Stripe-Policy',
+    jurisdiction: 'Platform-Stripe',
+    domain: 'stripe-restricted',
+    article: 'Stripe Restricted Businesses',
+    effectiveDate: '2023-01-01',
+    lastAmended: '2025-01-01',
+    technicalCheck: 'stripe-restricted-pci-cancel',
+    severity: 'P0-BLOCK',
+    summary: 'Check Stripe Restricted Businesses, keep card input inside Elements, and expose clear cancellation.',
+  }),
+]);
+
 function sha256Hex(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
 }
@@ -196,9 +402,19 @@ function timingSafeHexEqual(actualHex, expectedHex) {
 }
 
 function isEnclaveMode(env = process.env, options = {}) {
-  if (options && typeof options.enclave === 'boolean') return options.enclave;
-  const raw = String((env && env.CREW_ENCLAVE) || '').trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes';
+  const isEnvTruthy = (val) => {
+    const raw = String(val || '').trim().toLowerCase();
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  };
+  // Monotonic fail-closed: env locks (CREW_ENCLAVE / REDLINE_ENCLAVE) cannot be weakened by options.enclave=false.
+  if (env && (isEnvTruthy(env.CREW_ENCLAVE) || isEnvTruthy(env.REDLINE_ENCLAVE))) {
+    return true;
+  }
+  if (options && options.enclave !== undefined && options.enclave !== null) {
+    if (typeof options.enclave === 'boolean') return options.enclave;
+    return isEnvTruthy(options.enclave);
+  }
+  return false;
 }
 
 function buildEnclaveChildEnv(env = process.env) {
@@ -246,11 +462,22 @@ function assertJsonDepth(value, maxDepth = MAX_JSON_DEPTH) {
   }
 }
 
-function scrubString(value, maxLen = 200) {
-  if (value === null || value === undefined) return '';
-  let out = sanitizeText(String(value), Math.max(maxLen, 512));
+function safeSlice(str, maxLen) {
+  if (typeof str !== 'string' || maxLen <= 0) return '';
+  if (str.length <= maxLen) return str;
+  let sliced = str.slice(0, maxLen);
+  const lastCode = sliced.charCodeAt(sliced.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    sliced = sliced.slice(0, -1);
+  }
+  return sliced;
+}
+
+function scrubPlainText(raw, maxLen) {
+  let out = sanitizeText(raw, Math.max(maxLen, 512));
+  out = out.replace(VENDOR_AND_JWT_SECRET_RE, '[redacted]');
   out = out.replace(INLINE_SECRET_ASSIGN_RE, '$1[redacted]$3');
-  out = out.replace(BEARER_SPACE_RE, '$1[redacted]');
+  out = out.replace(AUTH_HEADER_SPACE_RE, '$1[redacted]');
   // Catch base64-encoded or escaped sensitive tokens detected by ledger.findSensitiveMatch.
   if (findSensitiveMatch(out)) {
     out = out
@@ -261,7 +488,24 @@ function scrubString(value, maxLen = 200) {
       out = '[redacted]';
     }
   }
-  return out.replace(/\s{2,}/g, ' ').trim().slice(0, maxLen);
+  return safeSlice(out.replace(/\s{2,}/g, ' ').trim(), maxLen);
+}
+
+function scrubString(value, maxLen = 200) {
+  if (value === null || value === undefined) return '';
+  const str = String(value);
+  // Preserve `<untrusted_external_human_data ...>...</untrusted_external_human_data>` fence wrappers
+  // so secret redaction or length clamping NEVER destroys the closing fence tag.
+  const fenceMatch = FENCED_ENVELOPE_RE.exec(str);
+  if (fenceMatch) {
+    const [, openTag, inner, closeTag] = fenceMatch;
+    const overhead = openTag.length + closeTag.length;
+    const innerMax = Math.max(0, maxLen - overhead);
+    const cleanedInner = scrubPlainText(inner, Math.max(innerMax, 16));
+    const boundedInner = safeSlice(cleanedInner, innerMax);
+    return `${openTag}${boundedInner}${closeTag}`;
+  }
+  return scrubPlainText(str, maxLen);
 }
 
 function scrubValue(value, depth = 0) {
@@ -386,6 +630,21 @@ function normalizeDomain(rawDomain, { required = false } = {}) {
     throw makeSafeError(
       'DATASET_INVALID_DOMAIN',
       `Unknown compliance domain "${scrubString(key, 48)}". Supported: ${COMPLIANCE_DOMAINS.join(', ')}`
+    );
+  }
+  return mapped;
+}
+
+function normalizePrivacyLawDomain(rawDomain) {
+  if (rawDomain === undefined || rawDomain === null || String(rawDomain).trim() === '') {
+    return null;
+  }
+  const key = String(rawDomain).trim().toLowerCase();
+  const mapped = hasOwn(PRIVACY_LAW_DOMAIN_ALIASES, key) ? PRIVACY_LAW_DOMAIN_ALIASES[key] : null;
+  if (!mapped || !PRIVACY_LAW_DOMAIN_SET.has(mapped)) {
+    throw makeSafeError(
+      'DATASET_INVALID_DOMAIN',
+      `Unknown privacy-laws domain "${scrubString(key, 48)}". Supported: ${PRIVACY_LAW_DOMAINS.join(', ')}`
     );
   }
   return mapped;
@@ -603,6 +862,7 @@ function loadVerifiedDatasetBundle(datasetId, options = {}) {
     id: resolved.id,
     version: version || 'unversioned',
     updatedAt,
+    ...(isPlainObject(pointer.laws) ? { lawsMeta: pointer.laws } : {}),
     files: options.includeBuffers === false
       ? verifiedFiles.map(({ buffer: _b, ...rest }) => rest)
       : verifiedFiles,
@@ -1046,6 +1306,165 @@ function parseComplianceRubricsBundle(bundle) {
 }
 
 // ---------------------------------------------------------------------------
+// Normalization & indexing for `privacy-laws`
+// ---------------------------------------------------------------------------
+
+function computePrivacyLawsStaleness(lawsMeta, updatedAt, maxAgeDays = DEFAULT_LAWS_MAX_AGE_DAYS, nowMs = Date.now()) {
+  const threshold = Number.isFinite(Number(maxAgeDays)) && Number(maxAgeDays) >= 0
+    ? Math.floor(Number(maxAgeDays))
+    : DEFAULT_LAWS_MAX_AGE_DAYS;
+  const entries = isPlainObject(lawsMeta) ? Object.values(lawsMeta).filter(isPlainObject) : [];
+  if (entries.length === 0) {
+    if (!updatedAt) {
+      return { syncedCount: 0, staleCount: 0, stale: false, lastSyncedAt: null, maxAgeDays: threshold };
+    }
+    const ms = Date.parse(updatedAt);
+    const stale = !Number.isFinite(ms) || Math.floor((nowMs - ms) / 86400000) > threshold;
+    return {
+      syncedCount: 1,
+      staleCount: stale ? 1 : 0,
+      stale,
+      lastSyncedAt: updatedAt,
+      maxAgeDays: threshold,
+    };
+  }
+
+  let staleCount = 0;
+  let latestMs = -Infinity;
+  let lastSyncedAt = null;
+  for (const item of entries) {
+    const ts = typeof item.syncedAt === 'string' ? item.syncedAt : updatedAt;
+    const ms = ts ? Date.parse(ts) : NaN;
+    if (!Number.isFinite(ms)) {
+      staleCount += 1;
+      continue;
+    }
+    const ageDays = Math.max(0, Math.floor((nowMs - ms) / 86400000));
+    if (ageDays > threshold) staleCount += 1;
+    if (ms > latestMs) {
+      latestMs = ms;
+      lastSyncedAt = ts;
+    }
+  }
+  return {
+    syncedCount: entries.length,
+    staleCount,
+    stale: staleCount > 0,
+    lastSyncedAt: lastSyncedAt || updatedAt || null,
+    maxAgeDays: threshold,
+  };
+}
+
+function normalizePrivacyLawControl(raw, fallbackMeta = {}, index = 0) {
+  if (!isPlainObject(raw)) return null;
+  const domainKey = String(raw.domain || fallbackMeta.domain || '').trim().toLowerCase();
+  const domain = hasOwn(PRIVACY_LAW_DOMAIN_ALIASES, domainKey)
+    ? PRIVACY_LAW_DOMAIN_ALIASES[domainKey]
+    : (PRIVACY_LAW_DOMAIN_SET.has(domainKey) ? domainKey : (fallbackMeta.domain || 'gdpr'));
+
+  const id = scrubString(raw.id || `${String(fallbackMeta.id || domain).toUpperCase()}-${index + 1}`, 48);
+  return {
+    id,
+    statute: scrubString(raw.statute || fallbackMeta.statute || domain.toUpperCase(), 96),
+    jurisdiction: scrubString(raw.jurisdiction || fallbackMeta.jurisdiction || 'unspecified', 48),
+    domain,
+    article: scrubString(raw.article || '', 64),
+    effectiveDate: raw.effectiveDate ? scrubString(raw.effectiveDate, 32) : (fallbackMeta.effectiveDate || null),
+    lastAmended: raw.lastAmended ? scrubString(raw.lastAmended, 32) : (fallbackMeta.lastAmended || null),
+    technicalCheck: scrubString(raw.technicalCheck || '', 64),
+    severity: normalizeSeverity(raw.severity),
+    summary: scrubString(raw.summary || '', 240),
+  };
+}
+
+function buildPrivacyLawsIndexFromFallback(maxAgeDays = DEFAULT_LAWS_MAX_AGE_DAYS) {
+  return {
+    source: 'builtin-fallback',
+    version: 'builtin-core-1',
+    updatedAt: null,
+    syncedCount: 0,
+    staleCount: 0,
+    stale: false,
+    lastSyncedAt: null,
+    maxAgeDays,
+    controls: PRIVACY_LAWS_FALLBACK_CITATIONS.map((c) => ({ ...c })),
+  };
+}
+
+function parsePrivacyLawsBundle(bundle, options = {}) {
+  const maxAgeDays = options.maxAgeDays !== undefined ? options.maxAgeDays : DEFAULT_LAWS_MAX_AGE_DAYS;
+  const nowMs = options.now !== undefined && options.now !== null ? Date.parse(String(options.now)) : Date.now();
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const controls = [];
+  const seenLawIds = new Set();
+
+  for (const file of bundle.files) {
+    const roleLower = String(file.role || '').toLowerCase();
+    if (roleLower === 'raw') continue;
+    if (roleLower !== 'controls' && !file.relPath.endsWith('controls.json') && !file.relPath.endsWith('.json')) {
+      continue;
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(file.buffer.toString('utf8'));
+      assertJsonDepth(parsed, MAX_JSON_DEPTH);
+    } catch (err) {
+      throw makeSafeError(
+        'DATASET_PARSE_ERROR',
+        `Invalid JSON in ${bundle.id}/${file.relPath}: ${scrubString(err.message, 120)}`
+      );
+    }
+
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const norm = normalizePrivacyLawControl(item, {}, controls.length);
+        if (norm) controls.push(norm);
+      }
+      continue;
+    }
+    if (!isPlainObject(parsed)) continue;
+    if (parsed.id) seenLawIds.add(String(parsed.id).toLowerCase());
+
+    const fallbackMeta = {
+      id: parsed.id,
+      statute: parsed.statute,
+      jurisdiction: parsed.jurisdiction,
+      domain: parsed.domain,
+      effectiveDate: parsed.effectiveDate,
+      lastAmended: parsed.lastAmended,
+    };
+    const list = Array.isArray(parsed.controls) ? parsed.controls : [];
+    for (const item of list) {
+      const norm = normalizePrivacyLawControl(item, fallbackMeta, controls.length);
+      if (norm) controls.push(norm);
+    }
+  }
+
+  const staleness = computePrivacyLawsStaleness(
+    bundle.lawsMeta,
+    bundle.updatedAt,
+    maxAgeDays,
+    effectiveNowMs
+  );
+  if (staleness.syncedCount === 0 && seenLawIds.size > 0) {
+    staleness.syncedCount = seenLawIds.size;
+  }
+
+  return {
+    source: 'local-verified',
+    version: bundle.version,
+    updatedAt: bundle.updatedAt,
+    syncedCount: staleness.syncedCount,
+    staleCount: staleness.staleCount,
+    stale: staleness.stale,
+    lastSyncedAt: staleness.lastSyncedAt,
+    maxAgeDays: staleness.maxAgeDays,
+    controls,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Optional `crew datasets query` CLI delegation (`shell: false`, scrubbed env)
 // ---------------------------------------------------------------------------
 
@@ -1070,7 +1489,9 @@ function delegateCrewDatasetsQuery(datasetId, queryOpts = {}, options = {}) {
     }
   }
   if (queryOpts.domain) {
-    const cleanDom = normalizeDomain(queryOpts.domain);
+    const cleanDom = safeId === 'privacy-laws'
+      ? normalizePrivacyLawDomain(queryOpts.domain)
+      : normalizeDomain(queryOpts.domain);
     if (cleanDom) args.push(`--domain=${cleanDom}`);
   }
   if (queryOpts.limit) {
@@ -1245,19 +1666,22 @@ function loadDataset(datasetId, options = {}) {
   const safeId = validateDatasetId(datasetId);
   const bundle = loadVerifiedDatasetBundle(safeId, options);
   if (bundle.status === 'missing') {
-    return safeId === 'spdx-osadl-licenses'
-      ? buildSpdxOsadlIndexFromFallback()
-      : buildComplianceRubricsIndexFromFallback();
+    if (safeId === 'spdx-osadl-licenses') return buildSpdxOsadlIndexFromFallback();
+    if (safeId === 'privacy-laws') return buildPrivacyLawsIndexFromFallback(options.maxAgeDays);
+    return buildComplianceRubricsIndexFromFallback();
   }
-  return safeId === 'spdx-osadl-licenses'
-    ? parseSpdxOsadlBundle(bundle)
-    : parseComplianceRubricsBundle(bundle);
+  if (safeId === 'spdx-osadl-licenses') return parseSpdxOsadlBundle(bundle);
+  if (safeId === 'privacy-laws') return parsePrivacyLawsBundle(bundle, options);
+  return parseComplianceRubricsBundle(bundle);
 }
 
 function getDatasetsStatus(options = {}) {
   const env = options.env || process.env;
   const homeDir = options.homeDir || null;
   const enclave = isEnclaveMode(env, options);
+  const maxAgeDays = options.maxAgeDays !== undefined ? options.maxAgeDays : DEFAULT_LAWS_MAX_AGE_DAYS;
+  const nowMs = options.now !== undefined && options.now !== null ? Date.parse(String(options.now)) : Date.now();
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const targetIds = options.dataset
     ? [validateDatasetId(options.dataset)]
     : [...SUPPORTED_DATASETS];
@@ -1269,6 +1693,9 @@ function getDatasetsStatus(options = {}) {
     try {
       const bundle = loadVerifiedDatasetBundle(id, { env, homeDir, includeBuffers: false });
       if (bundle.status === 'verified') {
+        const extraLaws = id === 'privacy-laws'
+          ? computePrivacyLawsStaleness(bundle.lawsMeta, bundle.updatedAt, maxAgeDays, effectiveNowMs)
+          : null;
         datasets[id] = {
           status: 'verified',
           source: 'local-verified',
@@ -1277,15 +1704,33 @@ function getDatasetsStatus(options = {}) {
           fileCount: bundle.files.length,
           totalBytes: bundle.files.reduce((sum, f) => sum + f.bytes, 0),
           sha256Sample: bundle.files[0] ? bundle.files[0].sha256.slice(0, 16) : null,
+          ...(extraLaws
+            ? {
+                syncedCount: extraLaws.syncedCount,
+                staleCount: extraLaws.staleCount,
+                stale: extraLaws.stale,
+                lastSyncedAt: extraLaws.lastSyncedAt,
+                maxAgeDays: extraLaws.maxAgeDays,
+              }
+            : {}),
         };
       } else {
         const fb = BUILTIN_FALLBACK_CORE[id];
         datasets[id] = {
           status: 'fallback',
           source: 'builtin-fallback',
-          version: fb.version,
+          version: fb ? fb.version : 'builtin-core-1',
           updatedAt: null,
           fileCount: 0,
+          ...(id === 'privacy-laws'
+            ? {
+                syncedCount: 0,
+                staleCount: 0,
+                stale: false,
+                lastSyncedAt: null,
+                maxAgeDays,
+              }
+            : {}),
           note: 'Offline dataset not synced under $CREW_CONFIG_DIR/datasets; using compact built-in core fallback.',
         };
       }
@@ -1487,10 +1932,92 @@ function queryComplianceRubrics(queryOpts = {}, options = {}) {
   return enforceOutputBudget(payload, options.maxBytes || MAX_QUERY_OUTPUT_BYTES).payload;
 }
 
+function queryPrivacyLawsDataset(queryOpts = {}, options = {}) {
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || null;
+  const enclave = isEnclaveMode(env, options);
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, Number(queryOpts.limit) || DEFAULT_QUERY_LIMIT));
+  const domain = normalizePrivacyLawDomain(queryOpts.domain);
+  const maxAgeDays = options.maxAgeDays !== undefined ? options.maxAgeDays : DEFAULT_LAWS_MAX_AGE_DAYS;
+  const rawQuery = typeof queryOpts.query === 'string' ? queryOpts.query.trim() : '';
+  const qLower = rawQuery.toLowerCase();
+  const sevFilter = typeof queryOpts.severity === 'string' && queryOpts.severity.trim()
+    ? normalizeSeverity(queryOpts.severity)
+    : null;
+
+  // Verify local store first so tamper/symlinks ALWAYS fail closed.
+  const bundle = loadVerifiedDatasetBundle('privacy-laws', { env, homeDir });
+  let index;
+  if (bundle.status === 'verified') {
+    index = parsePrivacyLawsBundle(bundle, { maxAgeDays, now: options.now });
+  } else {
+    if (options.useCrewCli !== false && !sevFilter) {
+      const delegated = delegateCrewDatasetsQuery(
+        'privacy-laws',
+        { query: queryOpts.query, domain, limit },
+        { env, platform: options.platform, spawnFn: options.spawnFn, crewBin: options.crewBin }
+      );
+      if (delegated) {
+        return enforceOutputBudget(delegated, options.maxBytes || MAX_QUERY_OUTPUT_BYTES).payload;
+      }
+    }
+    index = buildPrivacyLawsIndexFromFallback(maxAgeDays);
+  }
+
+  const matched = index.controls.filter((c) => {
+    if (domain && c.domain !== domain) return false;
+    if (sevFilter && c.severity !== sevFilter) return false;
+    if (!qLower) return true;
+    const haystack = [
+      c.id,
+      c.statute,
+      c.jurisdiction,
+      c.domain,
+      c.article,
+      c.technicalCheck,
+      c.severity,
+      c.summary,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(qLower);
+  });
+
+  matched.sort((a, b) => a.domain.localeCompare(b.domain) || a.id.localeCompare(b.id));
+  const totalMatches = matched.length;
+  const sliced = matched.slice(0, limit);
+
+  const payload = {
+    ok: true,
+    framing: FRAMING,
+    dataset: 'privacy-laws',
+    source: index.source,
+    status: index.source === 'local-verified' ? 'verified' : 'fallback',
+    enclave,
+    version: index.version,
+    syncedCount: index.syncedCount,
+    staleCount: index.staleCount,
+    stale: index.stale,
+    lastSyncedAt: index.lastSyncedAt,
+    maxAgeDays: index.maxAgeDays,
+    domain: domain || null,
+    query: rawQuery ? scrubString(rawQuery, 120) : null,
+    totalMatches,
+    returnedCount: sliced.length,
+    truncated: sliced.length < totalMatches,
+    results: sliced,
+  };
+
+  return enforceOutputBudget(payload, options.maxBytes || MAX_QUERY_OUTPUT_BYTES).payload;
+}
+
 function queryDataset(datasetId, queryOpts = {}, options = {}) {
   const safeId = validateDatasetId(datasetId);
   if (safeId === 'spdx-osadl-licenses') {
     return querySpdxOsadl(queryOpts, options);
+  }
+  if (safeId === 'privacy-laws') {
+    return queryPrivacyLawsDataset(queryOpts, options);
   }
   return queryComplianceRubrics(queryOpts, options);
 }
@@ -1607,12 +2134,12 @@ function printUsage() {
     '',
     'Commands:',
     '  status                         Inspect local SHA-256-verified dataset status / fallback readiness',
-    '  query                          Query spdx-osadl-licenses or compliance-rubrics offline',
+    '  query                          Query spdx-osadl-licenses, compliance-rubrics, or privacy-laws offline',
     '',
     'Options:',
-    '  --dataset <id>                 spdx-osadl-licenses | compliance-rubrics',
+    '  --dataset <id>                 spdx-osadl-licenses | compliance-rubrics | privacy-laws',
     '  --query, -q <term>             Search term (SPDX ID, keyword, or inbound->outbound pair)',
-    '  --domain <name>                Compliance domain (gdpr, ccpa, eu-ai-act, hipaa, apple-app-store, google-play, stripe-restricted)',
+    '  --domain <name>                Compliance/law domain (gdpr, ccpa, hipaa, coppa, eu-ai-act, eprivacy, apple-app-store, google-play, stripe-restricted)',
     '  --category <name>              License category or policy tier filter',
     '  --inbound <spdx>               Inbound SPDX license for OSADL compatibility lookup',
     '  --outbound <spdx>              Outbound SPDX license/target for OSADL compatibility lookup',
@@ -1668,7 +2195,7 @@ function main(argv = process.argv.slice(2)) {
     // `query` command
     const datasetId = opts.dataset || (opts.domain ? 'compliance-rubrics' : null);
     if (!datasetId) {
-      console.error('[redline-datasets] Missing --dataset <spdx-osadl-licenses|compliance-rubrics> (or --domain).');
+      console.error('[redline-datasets] Missing --dataset <spdx-osadl-licenses|compliance-rubrics|privacy-laws> (or --domain).');
       process.exit(2);
     }
 
@@ -1701,6 +2228,8 @@ function main(argv = process.argv.slice(2)) {
       for (const item of p.results || []) {
         if (p.dataset === 'spdx-osadl-licenses') {
           console.log(`  - ${item.spdxId} [${item.policyTier}/${item.category}] ${item.name}`);
+        } else if (p.dataset === 'privacy-laws') {
+          console.log(`  - ${item.id} [${item.jurisdiction}/${item.severity}] ${item.statute} ${item.article}: ${item.technicalCheck}`);
         } else {
           console.log(`  - ${item.id} [${item.domain}/${item.severity}] ${item.title}: ${item.requirement}`);
         }
@@ -1740,7 +2269,10 @@ module.exports = {
   MAX_QUERY_LIMIT,
   SUPPORTED_DATASETS,
   COMPLIANCE_DOMAINS,
+  PRIVACY_LAW_DOMAINS,
+  DEFAULT_LAWS_MAX_AGE_DAYS,
   BUILTIN_FALLBACK_CORE,
+  PRIVACY_LAWS_FALLBACK_CITATIONS,
   sha256Hex,
   timingSafeHexEqual,
   isEnclaveMode,
@@ -1752,6 +2284,7 @@ module.exports = {
   assertSafeRelativePath,
   assertContainedPath,
   normalizeDomain,
+  normalizePrivacyLawDomain,
   resolveDatasetsRoot,
   resolveDatasetDir,
   loadVerifiedDatasetBundle,
@@ -1759,6 +2292,7 @@ module.exports = {
   getDatasetsStatus,
   querySpdxOsadl,
   queryComplianceRubrics,
+  queryPrivacyLawsDataset,
   queryDataset,
   delegateCrewDatasetsQuery,
   enforceOutputBudget,

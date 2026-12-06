@@ -38,12 +38,11 @@ const {
 } = require('../lib/fs-safe');
 const {
   REQUIRED_FRAMING,
+  DEFAULT_LICENSE_POLICY,
   readLedger,
-  sanitizeText,
 } = require('../hooks/ledger');
 const {
   MAX_FILE_BYTES,
-  evaluateSpdxExpression,
   scanPolicyCodeParity,
   scanRegulatoryAndPlatform,
   buildRedlineReview,
@@ -52,6 +51,7 @@ const {
 const {
   MAX_OUTPUT_BYTES: SPDX_MAX_OUTPUT_BYTES,
   evaluateSpdxCompatibility,
+  evaluateExpressionLocally,
 } = require('./spdx-compat');
 const {
   auditAttributions,
@@ -63,13 +63,14 @@ const {
 const {
   MAX_QUERY_OUTPUT_BYTES,
   COMPLIANCE_DOMAINS,
-  isEnclaveMode,
   scrubString,
   scrubValue,
   loadDataset,
+  getDatasetsStatus,
 } = require('./datasets');
 const {
   resolveEnclaveState,
+  fitAdapterResultToBudget,
   lookupClearlyDefined,
   lookupOsvAdvisories,
 } = require('./external-adapters');
@@ -1650,7 +1651,9 @@ function writeLegalAuditArtifact(absRoot, fullReport, options = {}) {
 }
 
 function buildSkippedExternalAdaptersState(requested, enclaveState) {
-  const reason = requested && enclaveState.enclave ? 'enclave-disabled' : (requested ? 'enclave-disabled' : 'offline-default');
+  const reason = requested
+    ? (enclaveState && enclaveState.enclave ? 'enclave-disabled' : 'sync-offline-mode')
+    : 'offline-default';
   return {
     requested: Boolean(requested),
     enabled: false,
@@ -1724,9 +1727,9 @@ function runLegalAudit(options = {}) {
   }
 
   // Read optional `.redline.json` compliance ledger without mutating any store.
-  const ledger = readLedger(absRoot, env);
-  const enclaveState = resolveEnclaveState({
-    enclave: Boolean(opts.enclave) || isEnclaveMode(env, opts),
+  const ledger = opts._ledger !== undefined ? opts._ledger : readLedger(absRoot, env);
+  const enclaveState = opts._enclaveState || resolveEnclaveState({
+    enclave: opts.enclave,
     env,
     root: absRoot,
     ledger,
@@ -2048,6 +2051,12 @@ function runLegalAudit(options = {}) {
 
   const onlineRequested = Boolean(opts.online);
   const externalAdapters = buildSkippedExternalAdaptersState(onlineRequested, enclaveState);
+  const lawsDatasetStatus = resolveLawsDatasetStatus({
+    env,
+    homeDir,
+    maxAgeDays: opts.lawsMaxAgeDays,
+    now: opts.now,
+  });
 
   const summary = {
     totalDeltas: deltas.length,
@@ -2070,9 +2079,10 @@ function runLegalAudit(options = {}) {
     verdict,
     risk,
     enclave,
-    online: onlineRequested && !enclave,
+    online: false,
     gates,
     summary,
+    lawsDatasetStatus,
     externalAdapters,
     rubricControls: rubricEnrichment.rubricControls,
     deltas,
@@ -2097,41 +2107,129 @@ function runLegalAudit(options = {}) {
   };
 
   // 10. Optional Full Report Artifact Offloading (`--out <path>` or `--save-artifact` -> `.local/redline-audit/`)
-  fullReport.artifactPath = writeLegalAuditArtifact(absRoot, fullReport, {
-    outPath: opts.outPath,
-    saveArtifact: opts.saveArtifact,
-  });
+  if (!opts._skipAuditArtifactWrite) {
+    fullReport.artifactPath = writeLegalAuditArtifact(absRoot, fullReport, {
+      outPath: opts.outPath,
+      saveArtifact: opts.saveArtifact,
+    });
+  }
 
   return fullReport;
+}
+
+function recomputeUnifiedReportState(fullReport) {
+  const deltas = Array.isArray(fullReport.deltas) ? fullReport.deltas : [];
+  deltas.sort((a, b) =>
+    ((SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0)) ||
+    String(a.gate || '').localeCompare(String(b.gate || '')) ||
+    String(a.kind || '').localeCompare(String(b.kind || '')) ||
+    String(a.location || '').localeCompare(String(b.location || ''))
+  );
+  fullReport.deltas = deltas;
+
+  const gateStatusFromDeltas = (gateName) => {
+    const items = deltas.filter((d) => d.gate === gateName);
+    if (items.some((d) => d.severity === 'BLOCK' || d.severity === 'FAIL')) return 'FAIL';
+    if (items.some((d) => d.severity === 'WARN')) return 'WARN';
+    return 'PASS';
+  };
+
+  const details = fullReport.details || {};
+  const spdxReport = details.spdx || {};
+  const attributionReport = details.attribution || {};
+  const privacyReport = details.privacy || {};
+  const policyParityReport = details.policyParity || {};
+  const appleTrackingContradictions =
+    privacyReport.applePrivacyManifest && Array.isArray(privacyReport.applePrivacyManifest.trackingContradictions)
+      ? privacyReport.applePrivacyManifest.trackingContradictions
+      : [];
+
+  const policyGate = worstGate(
+    gateStatusFromDeltas('policyMatchesCode'),
+    privacyReport.gates ? privacyReport.gates.policyMatchesCode : 'PASS'
+  );
+  const licenseGate = worstGate(
+    gateStatusFromDeltas('licenseClean'),
+    spdxReport.blocked && spdxReport.blocked.length > 0 ? 'FAIL' : 'PASS',
+    attributionReport.gate
+  );
+  const regulatoryGate = worstGate(
+    gateStatusFromDeltas('regulatoryReady'),
+    privacyReport.gates ? privacyReport.gates.regulatoryReady : 'PASS',
+    appleTrackingContradictions.length > 0 ? 'FAIL' : 'PASS'
+  );
+
+  fullReport.gates = {
+    policyMatchesCode: policyGate,
+    licenseClean: licenseGate,
+    regulatoryReady: regulatoryGate,
+  };
+
+  const blockCount = deltas.filter((d) => d.severity === 'BLOCK').length;
+  const failCount = deltas.filter((d) => d.severity === 'FAIL').length;
+  const warnCount = deltas.filter((d) => d.severity === 'WARN').length;
+
+  const hasBlock =
+    blockCount > 0 ||
+    fullReport.gates.licenseClean === 'FAIL' ||
+    appleTrackingContradictions.length > 0 ||
+    (policyParityReport.contradictions && policyParityReport.contradictions.length > 0);
+  const hasFail =
+    failCount > 0 ||
+    fullReport.gates.policyMatchesCode === 'FAIL' ||
+    fullReport.gates.regulatoryReady === 'FAIL';
+  const hasWarn =
+    warnCount > 0 ||
+    fullReport.gates.policyMatchesCode === 'WARN' ||
+    fullReport.gates.licenseClean === 'WARN' ||
+    fullReport.gates.regulatoryReady === 'WARN';
+
+  fullReport.verdict = hasBlock ? 'BLOCK' : (hasFail || hasWarn ? 'HOLD' : 'CLEAR');
+  fullReport.risk = hasBlock ? 'CRITICAL' : (hasFail ? 'HIGH' : (hasWarn ? 'MED' : 'LOW'));
+  fullReport.totalDeltas = deltas.length;
+  fullReport.summary.totalDeltas = deltas.length;
+  fullReport.summary.blockCount = blockCount;
+  fullReport.summary.failCount = failCount;
+  fullReport.summary.warnCount = warnCount;
+  fullReport.counselAsks = buildCounselAsks(
+    fullReport.verdict,
+    fullReport.gates,
+    deltas,
+    fullReport.rubricControls || []
+  );
 }
 
 async function runLegalAuditOnline(options = {}) {
   const opts = typeof options === 'string' ? { root: options } : (isPlainObject(options) ? options : {});
   const env = opts.env || process.env;
+  const homeDir = opts.homeDir || null;
   const absRoot = path.resolve(opts.root || process.cwd());
+
+  const ledger = readLedger(absRoot, env);
+  const enclaveState = resolveEnclaveState({
+    enclave: opts.enclave,
+    env,
+    root: absRoot,
+    ledger,
+  });
 
   const fullReport = runLegalAudit({
     ...opts,
     online: Boolean(opts.online),
-    outPath: null,
-    saveArtifact: false,
-  });
-
-  const ledger = readLedger(absRoot, env);
-  const enclaveState = resolveEnclaveState({
-    enclave: Boolean(opts.enclave) || isEnclaveMode(env, opts),
-    env,
-    root: absRoot,
-    ledger,
+    _ledger: ledger,
+    _enclaveState: enclaveState,
+    _skipAuditArtifactWrite: true,
   });
 
   if (opts.online && !enclaveState.enclave) {
     const spdx = (fullReport.details && fullReport.details.spdx) || {};
     const allDeps = Array.isArray(spdx.dependencies) ? spdx.dependencies : [];
     const unknownDeps = selectUnknownSpdxPackages(spdx);
-    const effectivePolicy = opts.licensePolicy || (ledger && ledger.licensePolicy) || undefined;
+    const effectivePolicy = opts.licensePolicy || (ledger && ledger.licensePolicy) || DEFAULT_LICENSE_POLICY;
+    const targetLicense = spdx.targetLicense || 'proprietary';
+    const osadlIndex = loadDataset('spdx-osadl-licenses', { env, homeDir });
 
-    const cdResult = await lookupClearlyDefined(unknownDeps, {
+    let cdResult = await lookupClearlyDefined(unknownDeps, {
       enclave: false,
       env,
       root: absRoot,
@@ -2142,15 +2240,77 @@ async function runLegalAuditOnline(options = {}) {
       maxBytes: opts.externalMaxBytes,
     });
 
+    const cdEscalatedBlocked = [];
+    const cdEscalatedReview = [];
     if (Array.isArray(cdResult.results) && cdResult.results.length > 0) {
       cdResult.results = cdResult.results.map((hit) => {
         if (!hit || !hit.spdx) return hit;
-        const ev = evaluateSpdxExpression(hit.spdx, effectivePolicy);
-        return {
+        const ev = evaluateExpressionLocally(hit.spdx, targetLicense, osadlIndex, effectivePolicy);
+        const enriched = {
           ...hit,
           policyStatus: ev.status,
+          policyVerdict: ev.verdict,
         };
+        if (ev.status === 'blocked') {
+          cdEscalatedBlocked.push({ hit: enriched, ev });
+        } else if (ev.status === 'reviewRequired') {
+          cdEscalatedReview.push({ hit: enriched, ev });
+        }
+        return enriched;
       });
+      cdResult = fitAdapterResultToBudget(cdResult, 'results', opts.externalMaxBytes || MAX_OUTPUT_BYTES);
+    }
+
+    // Domain Floor Lock: escalate ClearlyDefined-resolved viral/incompatible & review-required SPDX into deltas & gates.
+    let deltasChanged = false;
+    if (cdEscalatedBlocked.length > 0 || cdEscalatedReview.length > 0) {
+      deltasChanged = true;
+      const resolvedLocations = new Set(
+        [...cdEscalatedBlocked, ...cdEscalatedReview].map(({ hit }) => `${hit.name} (${hit.version})`.toLowerCase())
+      );
+      fullReport.deltas = fullReport.deltas.filter(
+        (d) => !(d.kind === 'license-unknown' && resolvedLocations.has(String(d.location || '').toLowerCase()))
+      );
+      for (const { hit, ev } of cdEscalatedBlocked) {
+        const loc = `${hit.name} (${hit.version})`;
+        fullReport.deltas.push({
+          severity: 'BLOCK',
+          gate: 'licenseClean',
+          kind: 'license-incompatible',
+          location: loc,
+          message: `ClearlyDefined resolved incompatible SPDX "${hit.spdx}" in ${loc} against target ${targetLicense}: ${ev.reason || 'blocked'}`,
+          signal: hit.spdx,
+        });
+        if (Array.isArray(spdx.blocked)) {
+          spdx.blocked.push({
+            name: hit.name,
+            version: hit.version,
+            expression: hit.spdx,
+            verdict: 'BLOCK',
+            status: 'blocked',
+            reason: ev.reason || `ClearlyDefined resolved ${hit.spdx}`,
+          });
+        }
+        if (isPlainObject(spdx.summary)) {
+          spdx.summary.blocked = (Number(spdx.summary.blocked) || 0) + 1;
+          if (Number(spdx.summary.unknown) > 0) spdx.summary.unknown -= 1;
+        }
+      }
+      for (const { hit, ev } of cdEscalatedReview) {
+        const loc = `${hit.name} (${hit.version})`;
+        fullReport.deltas.push({
+          severity: 'WARN',
+          gate: 'licenseClean',
+          kind: 'license-review-required',
+          location: loc,
+          message: `ClearlyDefined resolved review-required SPDX "${hit.spdx}" in ${loc} against target ${targetLicense}: ${ev.reason || 'review required'}`,
+          signal: hit.spdx,
+        });
+        if (isPlainObject(spdx.summary)) {
+          spdx.summary.reviewRequired = (Number(spdx.summary.reviewRequired) || 0) + 1;
+          if (Number(spdx.summary.unknown) > 0) spdx.summary.unknown -= 1;
+        }
+      }
     }
 
     const osvResult = await lookupOsvAdvisories(
@@ -2166,6 +2326,25 @@ async function runLegalAuditOnline(options = {}) {
         maxBytes: opts.externalMaxBytes,
       }
     );
+
+    if (Array.isArray(osvResult.results) && osvResult.results.length > 0) {
+      deltasChanged = true;
+      for (const adv of osvResult.results.slice(0, 10)) {
+        const loc = `${adv.package} (${adv.version})`;
+        fullReport.deltas.push({
+          severity: 'WARN',
+          gate: 'regulatoryReady',
+          kind: 'dependency-advisory',
+          location: loc,
+          message: `OSV.dev advisory ${adv.id} (${adv.severity}) affecting ${loc}`,
+          signal: adv.id,
+        });
+      }
+    }
+
+    if (deltasChanged) {
+      recomputeUnifiedReportState(fullReport);
+    }
 
     fullReport.online = true;
     fullReport.externalAdapters = {
@@ -2230,6 +2409,56 @@ function buildCompactExternalAdaptersView(ea) {
   };
 }
 
+function resolveLawsDatasetStatus(options = {}) {
+  try {
+    const dsStatus = getDatasetsStatus({
+      dataset: 'privacy-laws',
+      env: options.env || process.env,
+      homeDir: options.homeDir || null,
+      enclave: true,
+      maxAgeDays: options.maxAgeDays,
+      now: options.now,
+    });
+    const entry = dsStatus && isPlainObject(dsStatus.datasets) ? dsStatus.datasets['privacy-laws'] : null;
+    if (!isPlainObject(entry)) {
+      return { syncedCount: 0, staleCount: 0, source: 'builtin-fallback' };
+    }
+    if (entry.status === 'verified') {
+      return {
+        syncedCount: Number(entry.syncedCount) || 0,
+        staleCount: Number(entry.staleCount) || 0,
+        source: entry.source || 'local-verified',
+        ...(entry.lastSyncedAt ? { lastSyncedAt: entry.lastSyncedAt } : {}),
+      };
+    }
+    if (entry.status === 'error') {
+      return {
+        syncedCount: 0,
+        staleCount: 0,
+        source: 'failed-closed',
+        ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
+      };
+    }
+    return {
+      syncedCount: 0,
+      staleCount: 0,
+      source: entry.source || 'builtin-fallback',
+    };
+  } catch (err) {
+    return {
+      syncedCount: 0,
+      staleCount: 0,
+      source: 'failed-closed',
+      errorCode: (err && err.code) || 'DATASET_ERROR',
+    };
+  }
+}
+
+function normalizeGateStatus(val) {
+  const s = typeof val === 'string' ? val.trim().toUpperCase() : '';
+  return s === 'PASS' || s === 'WARN' || s === 'FAIL' ? s : 'PASS';
+}
+
 function buildCompactBaseView(report) {
   const eaView = buildCompactExternalAdaptersView(report.externalAdapters);
   return {
@@ -2238,14 +2467,16 @@ function buildCompactBaseView(report) {
     verdict: report.verdict || 'HOLD',
     risk: report.risk || 'HIGH',
     enclave: Boolean(report.enclave),
+    online: Boolean(report.online),
     gates: isPlainObject(report.gates)
       ? {
-          policyMatchesCode: report.gates.policyMatchesCode || 'PASS',
-          licenseClean: report.gates.licenseClean || 'PASS',
-          regulatoryReady: report.gates.regulatoryReady || 'PASS',
+          policyMatchesCode: normalizeGateStatus(report.gates.policyMatchesCode),
+          licenseClean: normalizeGateStatus(report.gates.licenseClean),
+          regulatoryReady: normalizeGateStatus(report.gates.regulatoryReady),
         }
       : { policyMatchesCode: 'PASS', licenseClean: 'PASS', regulatoryReady: 'PASS' },
     summary: isPlainObject(report.summary) ? report.summary : {},
+    ...(isPlainObject(report.lawsDatasetStatus) ? { lawsDatasetStatus: report.lawsDatasetStatus } : {}),
     ...(eaView && eaView.requested ? { externalAdapters: eaView } : {}),
     rubricControls: Array.isArray(report.rubricControls)
       ? report.rubricControls.map((r) => ({
@@ -2437,9 +2668,24 @@ function buildScannerCompatibleReports(fullReport) {
   return { licenseReport, policyReport, regulatoryReport };
 }
 
+function formatExternalAdaptersStatusLine(fullReport) {
+  const ea = fullReport && isPlainObject(fullReport.externalAdapters) ? fullReport.externalAdapters : null;
+  if (!ea || !ea.requested) return '';
+  if (ea.enabled) {
+    const cdResolved = (ea.clearlyDefined && Number(ea.clearlyDefined.resolved)) || 0;
+    const cdQueried = (ea.clearlyDefined && Number(ea.clearlyDefined.queried)) || 0;
+    const osvAdv = (ea.osv && Number(ea.osv.totalAdvisories)) || 0;
+    return `External Adapters: enabled (clearlydefined=${cdResolved}/${cdQueried}, osv=${osvAdv} advisories)`;
+  }
+  const reasons = ea.enclave && Array.isArray(ea.enclave.reasons) && ea.enclave.reasons.length > 0
+    ? ` (${ea.enclave.reasons.join(',')})`
+    : '';
+  return `External Adapters: ${ea.reason || 'disabled'}${reasons}`;
+}
+
 function formatLegalAuditDigest(fullReport, opts = {}) {
   const { licenseReport, policyReport, regulatoryReport } = buildScannerCompatibleReports(fullReport);
-  return formatScanDigest(
+  const base = formatScanDigest(
     {
       license: licenseReport,
       policy: policyReport,
@@ -2447,6 +2693,10 @@ function formatLegalAuditDigest(fullReport, opts = {}) {
     },
     opts
   );
+  const statusLine = formatExternalAdaptersStatusLine(fullReport);
+  if (!statusLine) return base;
+  const maxBytes = Math.max(512, Number(opts.maxBytes) || MAX_OUTPUT_BYTES - 1);
+  return clampUtf8(`${base}\n${statusLine}`, maxBytes);
 }
 
 function formatLegalAuditReview(fullReport, opts = {}) {
@@ -2462,14 +2712,19 @@ function formatLegalAuditReview(fullReport, opts = {}) {
     inboxEscalated: Boolean(opts.inboxEscalated),
     askChallenged: scrubString(opts.askChallenged || '', 120),
   });
-  if (review && typeof review.text === 'string' && Buffer.byteLength(review.text, 'utf8') > maxBytes) {
+  const statusLine = formatExternalAdaptersStatusLine(fullReport);
+  let text = review && typeof review.text === 'string' ? review.text : '';
+  if (statusLine && text) {
+    text = `${text}\n${statusLine}`;
+  }
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     return {
       ...review,
-      text: clampUtf8(review.text, maxBytes),
+      text: clampUtf8(text, maxBytes),
       truncated: true,
     };
   }
-  return review;
+  return statusLine ? { ...review, text } : review;
 }
 
 // ---------------------------------------------------------------------------
@@ -2598,12 +2853,14 @@ async function main(argv = process.argv.slice(2)) {
     opts = parseCliArgs(argv);
   } catch (err) {
     console.error(`[redline-legal-audit] ${err.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   if (opts.help) {
     printUsage();
-    process.exit(0);
+    process.exitCode = 0;
+    return;
   }
 
   // Reserve 1 byte for trailing newline so CLI stdout stays strictly <= 8192 UTF-8 bytes.
@@ -2613,7 +2870,7 @@ async function main(argv = process.argv.slice(2)) {
     const auditOpts = {
       root: opts.root,
       targetLicense: opts.targetLicense,
-      enclave: opts.enclave || isEnclaveMode(process.env),
+      enclave: opts.enclave,
       online: opts.online,
       includeTests: opts.includeTests,
       outPath: opts.outPath,
@@ -2627,7 +2884,7 @@ async function main(argv = process.argv.slice(2)) {
       : runLegalAudit(auditOpts);
 
     if (opts.format === 'digest') {
-      console.log(clampUtf8(formatLegalAuditDigest(fullReport), cliMaxBytes));
+      console.log(formatLegalAuditDigest(fullReport, { maxBytes: cliMaxBytes }));
     } else if (opts.format === 'review') {
       const review = formatLegalAuditReview(fullReport, {
         scope: path.basename(path.resolve(opts.root)),
@@ -2665,7 +2922,7 @@ async function main(argv = process.argv.slice(2)) {
     } else {
       console.error(`[redline-legal-audit] ${code}: ${cleanMsg}`);
     }
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -2673,7 +2930,7 @@ if (require.main === module) {
   main().catch((err) => {
     const cleanMsg = scrubString((err && err.message) || String(err), 200);
     console.error(`[redline-legal-audit] LEGAL_AUDIT_ERROR: ${cleanMsg}`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
 
@@ -2689,6 +2946,7 @@ module.exports = {
   extractDataStoresInFile,
   scanStaticCodePolicyDrift,
   enrichWithComplianceRubrics,
+  resolveLawsDatasetStatus,
   selectUnknownSpdxPackages,
   runLegalAudit,
   runLegalAuditOnline,
