@@ -37,6 +37,8 @@
 //      `.local/redline-web/` or `--out <path>` via `lib/fs-safe.js` (`O_NOFOLLOW`).
 
 const dns = require('node:dns');
+const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const net = require('node:net');
 const path = require('node:path');
 
@@ -53,7 +55,7 @@ const {
   sanitizeText,
 } = require('../hooks/ledger');
 const { buildRedlineReview } = require('../hooks/scanner');
-const { scrubChildEnv } = require('../scripts/install-tools');
+const { scrubChildEnv, findExecutable } = require('../scripts/install-tools');
 const {
   MAX_QUERY_OUTPUT_BYTES,
   sha256Hex,
@@ -993,19 +995,51 @@ function buildChromiumLaunchConfig(options = {}) {
   };
 }
 
-function tryResolvePlaywright() {
+function tryResolvePlaywright(env = process.env, options = {}) {
   for (const modName of ['playwright-core', 'playwright']) {
     try {
       return require(modName);
     } catch {
-      // Optional dependency; fall back cleanly to zero-dependency HTTP/HTML collector.
+      // Optional dependency; try global npm install resolution next.
     }
+  }
+
+  // Resolve Playwright installed via `npm install -g playwright` (scripts/install-tools.js --category web)
+  // without spawning a subprocess or relying on scrubbed NODE_PATH.
+  try {
+    const pwBin = findExecutable('playwright', env, { includeDefaultDirs: options.includeDefaultDirs });
+    if (pwBin) {
+      const realBin = fs.realpathSync(pwBin);
+      const binDir = path.dirname(realBin);
+      const candidateNodeModulesDirs = [
+        path.resolve(binDir, '..'),
+        path.resolve(binDir, '..', '..'),
+        path.resolve(binDir, '..', 'lib', 'node_modules'),
+        path.resolve(binDir, '..', 'node_modules'),
+      ];
+      for (const baseDir of [...new Set(candidateNodeModulesDirs)]) {
+        for (const modName of ['playwright-core', 'playwright']) {
+          const pkgDir = path.basename(baseDir) === modName ? baseDir : path.join(baseDir, modName);
+          const pkgJson = path.join(pkgDir, 'package.json');
+          if (!fs.existsSync(pkgJson)) continue;
+          const realPkgDir = fs.realpathSync(pkgDir);
+          assertNoSymlinkAncestors(realPkgDir, 'playwright module dir');
+          const scopedReq = createRequire(path.join(realPkgDir, 'package.json'));
+          const loaded = scopedReq(realPkgDir);
+          if (loaded && loaded.chromium && typeof loaded.chromium.launch === 'function') {
+            return loaded;
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back cleanly to zero-dependency HTTP/HTML collector.
   }
   return null;
 }
 
 async function collectWithChromium(targetInfo, rulesBlob, options = {}) {
-  const pw = options.playwrightModule || tryResolvePlaywright();
+  const pw = options.playwrightModule || tryResolvePlaywright(options.env);
   if (!pw || !pw.chromium || typeof pw.chromium.launch !== 'function') {
     throw makeSafeError('WEB_SCAN_CHROMIUM_UNAVAILABLE', 'Playwright/Chromium is not installed');
   }
@@ -1079,6 +1113,17 @@ async function collectWithChromium(targetInfo, rulesBlob, options = {}) {
           // third-party trackers AFTER recording them so passive scanning never leaks beacons!
           if (parsed.origin !== targetInfo.origin) {
             return route.abort();
+          }
+          // Defense-in-depth against UA-conditional / TOCTOU server-side 3xx redirects during navigation:
+          // fetch with maxRedirects: 0 and abort any 3xx hop before Chromium can follow it.
+          const isNav = typeof route.request().isNavigationRequest === 'function' && route.request().isNavigationRequest();
+          if (isNav && typeof route.fetch === 'function' && typeof route.fulfill === 'function') {
+            const navResp = await route.fetch({ maxRedirects: 0 });
+            const navStatus = typeof navResp.status === 'function' ? navResp.status() : 0;
+            if (navStatus >= 300 && navStatus < 400) {
+              return route.abort();
+            }
+            return route.fulfill({ response: navResp });
           }
         } catch {
           return route.abort();
@@ -1327,6 +1372,12 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
       validationOpts,
     }
   );
+  if (p1Resp.status >= 300 && p1Resp.status < 400) {
+    throw makeSafeError(
+      'WEB_SCAN_REDIRECT_BLOCKED',
+      `HTTP ${p1Resp.status} redirect rejected during pre-consent HTTP scan`
+    );
+  }
   const p1Signals = extractHtmlSignals(p1Resp.bodyText, targetInfo.origin);
   const p1Cookies = parseSetCookieHeaders(p1Resp.setCookies);
   const p1StorageKeys = extractInlineStorageKeys(p1Signals.inlineScripts);
@@ -1355,6 +1406,12 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
       validationOpts,
     }
   );
+  if (p2Resp.status >= 300 && p2Resp.status < 400) {
+    throw makeSafeError(
+      'WEB_SCAN_REDIRECT_BLOCKED',
+      `HTTP ${p2Resp.status} redirect rejected during Sec-GPC HTTP scan`
+    );
+  }
   const p2Signals = extractHtmlSignals(p2Resp.bodyText, targetInfo.origin);
   const p2Cookies = parseSetCookieHeaders(p2Resp.setCookies);
   const p2StorageKeys = extractInlineStorageKeys(p2Signals.inlineScripts);
@@ -2121,7 +2178,7 @@ async function runWebPrivacyScan(targetUrl, options = {}) {
       // Auto mode: use Chromium when Playwright is installed and no custom fetchFn was injected;
       // otherwise seamlessly use zero-dependency HTTP/HTML fallback.
       const hasInjectedFetch = typeof opts.fetchFn === 'function';
-      const pw = hasInjectedFetch ? null : (opts.playwrightModule || tryResolvePlaywright());
+      const pw = hasInjectedFetch ? null : (opts.playwrightModule || tryResolvePlaywright(opts.env));
       if (pw && pw.chromium) {
         collected = await collectWithChromium(targetInfo, rulesBlob, {
           ...opts,
@@ -2332,7 +2389,16 @@ async function main(argv = process.argv.slice(2)) {
     });
 
     if (opts.format === 'review') {
-      console.log(result.review.text);
+      let reviewText = String((result.review && result.review.text) || '');
+      if (Buffer.byteLength(reviewText, 'utf8') > cliMaxBytes) {
+        const suffix = '\n... (truncated to <= 8 KiB)';
+        const limit = Math.max(256, cliMaxBytes - Buffer.byteLength(suffix, 'utf8'));
+        while (Buffer.byteLength(reviewText, 'utf8') > limit && reviewText.length > 0) {
+          reviewText = reviewText.slice(0, Math.floor(reviewText.length * 0.9));
+        }
+        reviewText = reviewText.trimEnd() + suffix;
+      }
+      console.log(reviewText);
       process.exit(result.fullResult.verdict === 'BLOCK' ? 1 : 0);
     }
 
@@ -2418,6 +2484,7 @@ module.exports = {
   verifyDnsRebindingGuard,
   validateTargetUrl,
   sanitizeDisplayUrl,
+  tryResolvePlaywright,
   buildChromiumLaunchConfig,
   parseSetCookieHeaders,
   extractHtmlSignals,

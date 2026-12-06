@@ -22,6 +22,7 @@ const BRANCH_SKILL_COMMANDS = [
   'redline-regulatory',
   'redline-review',
   'redline-memory',
+  'redline-web',
 ];
 
 const moduleCache = Object.create(null);
@@ -170,6 +171,8 @@ export function parseRedlineCommand(rawInput, currentLevel = resolveDefaultLevel
   if (verb === 'license') return { type: 'license', value: rest };
   if (verb === 'regulatory') return { type: 'regulatory', value: rest };
   if (verb === 'review') return { type: 'review', value: rest };
+  if (verb === 'web') return { type: 'web', value: rest };
+  if (verb === 'laws') return { type: 'laws', value: rest };
 
   if (verb === 'persona') {
     const p = normalizePersonaValue(parts[1]);
@@ -290,6 +293,9 @@ export default function registerRedlinePi(host) {
         'license',
         'regulatory',
         'review',
+        'web',
+        'laws status',
+        'laws query ',
         'memory inspect',
         'memory pin ',
         'memory unpin ',
@@ -363,6 +369,22 @@ export default function registerRedlinePi(host) {
           return;
         }
         dispatchSkill(`redline-${cmd.type}`, cmd.value, ctx);
+        return;
+      }
+
+      if (cmd.type === 'web' || cmd.type === 'laws') {
+        const promptHook = safeRequire('../hooks/prompt.js');
+        if (promptHook && typeof promptHook.handlePromptInput === 'function') {
+          const out = promptHook.handlePromptInput(
+            { prompt: `/redline ${cmd.type}${cmd.value ? ` ${cmd.value}` : ''}`, cwd },
+            process.env
+          );
+          if (out) {
+            ctx?.ui?.notify?.(out, 'info');
+            return;
+          }
+        }
+        dispatchSkill('redline-web', cmd.type === 'laws' ? `laws ${cmd.value}`.trim() : cmd.value, ctx);
         return;
       }
 

@@ -146,6 +146,90 @@ test('hooks/prompt.js routes /redline web, /redline-web, and /redline laws [stat
   assert.match(promptHook.HELP_TEXT, /\/redline laws/);
 });
 
+test('hooks/prompt.js handles IPv6 loopback/SSRF, /redline-web laws|rules & flag-skipping, fail-closed errors, and synced law query fencing', async (t) => {
+  const tmp = makeTempDir('rl-web-p1p2-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const env = makeStandbyEnv(tmp);
+
+  // P1-4: IPv6 loopback recognized cleanly & IPv6 cloud metadata hard-blocked
+  const ipv6LoopOut = promptHook.handlePromptInput({ prompt: '/redline web http://[::1]:3000/app', cwd: tmp }, env);
+  assert.match(ipv6LoopOut, /Loopback target/);
+  assert.ok(ipv6LoopOut.includes('node engine/web-scanner.js http://[::1]:3000/app'));
+  assert.equal(ipv6LoopOut.includes('http://[::1]:3000/app --authorized'), false);
+
+  const ipv6MetaOut = promptHook.handlePromptInput({ prompt: '/redline web http://[fd00:ec2::254]/latest', cwd: tmp }, env);
+  assert.match(ipv6MetaOut, /hard-blocked by SSRF defense/i);
+  assert.equal(ipv6MetaOut.includes('node engine/web-scanner.js'), false);
+
+  // P2-1: /redline-web laws|rules parity and flag-value skipping
+  const rwLaws = promptHook.parseCommand('/redline-web laws status');
+  assert.deepEqual(rwLaws, { type: 'laws', op: 'status', args: '' });
+  const rwRulesOut = promptHook.handlePromptInput({ prompt: '/redline-web rules', cwd: tmp }, env);
+  assert.match(rwRulesOut, /Exportable Web-Privacy Rules Data Blob/);
+  assert.ok(rwRulesOut.includes('node engine/web-rules-blob.js --enclave --format summary'));
+
+  const flagFirstOut = promptHook.handlePromptInput(
+    { prompt: '/redline web --format sarif http://localhost:4173', cwd: tmp },
+    env
+  );
+  assert.match(flagFirstOut, /Loopback target/);
+  assert.ok(flagFirstOut.includes('http://localhost:4173'));
+
+  // P2-2: Invalid filter emits sanitized fail-closed response instead of throwing/returning 0 bytes
+  const badDomainOut = promptHook.handlePromptInput({ prompt: '/redline laws query --domain bogus', cwd: tmp }, env);
+  assert.match(badDomainOut, /RedLine Privacy Laws Offline Error/);
+  assert.ok(badDomainOut.includes(FRAMING));
+  const badDomainSub = runHookSubprocess(
+    PROMPT_HOOK_PATH,
+    { prompt: '/redline laws query --domain bogus', session_id: 'web-cmd-err', cwd: tmp },
+    env
+  );
+  assert.equal(badDomainSub.status, 0);
+  assert.ok(badDomainSub.stdout.trim().length > 0, 'Invalid laws query must emit fail-closed error, not 0 bytes');
+
+  // P1-2: Synced local privacy-laws bundle honored via 2-arg queryPrivacyLaws(queryOpts, { root, env, enclave })
+  // with statute/article display and intact balanced <untrusted_external_human_data> fences
+  const lawsSync = require('../engine/laws-sync');
+  const mirrorDir = path.join(tmp, 'mirror');
+  fs.mkdirSync(mirrorDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(mirrorDir, 'ccpa-cpra.json'),
+    JSON.stringify({
+      controls: [
+        {
+          id: 'CCPA-1798-120',
+          article: '§ 1798.120',
+          technicalCheck: 'honors-sec-gpc-opt-out',
+          severity: 'P0-BLOCK',
+          summary: 'Honor Sec-GPC opt-out consent preference signal before firing ad pixels or sharing personal information.',
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const syncRes = await lawsSync.syncPrivacyLaws({
+    laws: ['ccpa-cpra'],
+    sourceDir: mirrorDir,
+    enclave: true,
+    root: tmp,
+    env,
+    version: '2026-12-06',
+  });
+  assert.equal(syncRes.ok, true);
+
+  const syncedQueryOut = promptHook.handlePromptInput(
+    { prompt: '/redline laws query --domain ccpa consent', cwd: tmp },
+    env
+  );
+  assert.match(syncedQueryOut, /status=verified/);
+  assert.match(syncedQueryOut, /matches=[1-9]/);
+  assert.match(syncedQueryOut, /CCPA-CPRA/);
+  assert.equal(syncedQueryOut.includes('( · '), false, 'Statute label must never be empty');
+  const opens = (syncedQueryOut.match(/<untrusted_external_human_data\b[^>]*>/g) || []).length;
+  const closes = (syncedQueryOut.match(/<\/untrusted_external_human_data>/g) || []).length;
+  assert.ok(opens > 0 && opens === closes, `Expected balanced untrusted_external_human_data fences (opens=${opens}, closes=${closes})`);
+});
+
 // ============================================================================
 // 2. Strict 0-Byte Standby Invariant on Ordinary Non-Trigger Prompts
 // ============================================================================

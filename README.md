@@ -25,7 +25,7 @@
   <img src="https://img.shields.io/badge/license-AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="MIT License">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses-334155?style=flat-square&labelColor=1c1917" alt="9 Harnesses">
   <img src="https://img.shields.io/badge/deps-Zero%20Runtime%20Deps-0f766e?style=flat-square&labelColor=1c1917" alt="Zero Runtime Deps">
-  <img src="https://img.shields.io/badge/tests-81%20Tests%20Passing-15803d?style=flat-square&labelColor=1c1917" alt="81 Tests Passing">
+  <img src="https://img.shields.io/badge/tests-170%20Tests%20Passing-15803d?style=flat-square&labelColor=1c1917" alt="170 Tests Passing">
 </p>
 
 <p align="center">
@@ -286,7 +286,7 @@ Persistence & escalation paths:
 Run the zero-dependency test suite (tested on Node `18`, `20`, and `22` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 ```bash
-npm test                     # 81 tests across 11 test files (node --test test/*.test.js)
+npm test                     # 170 tests across 21 test files (node --test test/*.test.js)
 npm pack --dry-run --json    # Verify clean tarball allowlist (zero dev/test/build leaks)
 ```
 

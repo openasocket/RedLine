@@ -103,6 +103,7 @@ const SYNC_ITEMS = Object.freeze([
   'skills',
   'hooks',
   'lib',
+  'engine',
   'templates',
   '.crew',
   'assets',

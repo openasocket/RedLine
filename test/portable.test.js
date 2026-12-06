@@ -147,6 +147,8 @@ test('9-harness manifests satisfy hook-key invariants, relative-path resolution,
   assert.equal(typeof piMod.default, 'function');
   assert.equal(typeof piMod.parseRedlineCommand, 'function');
   assert.deepEqual(piMod.parseRedlineCommand('persona julia'), { type: 'persona', value: 'julia' });
+  assert.deepEqual(piMod.parseRedlineCommand('web http://localhost:3000'), { type: 'web', value: 'http://localhost:3000' });
+  assert.deepEqual(piMod.parseRedlineCommand('laws status'), { type: 'laws', value: 'status' });
 
   const ocMod = await import(pathToFileURL(path.join(REPO_ROOT, '.opencode', 'plugins', 'redline.mjs')).href);
   assert.equal(ocMod.default.id, 'redline');
@@ -586,8 +588,13 @@ test('scripts/install-all.js enforces RT-GATE-10 .cmd shim containment, Grok TOM
     assert.equal(syncReport.dryRun, false);
     assert.ok(installer.formatSyncReport(syncReport).includes('RedLine 9-Harness Installer'));
 
-    // Claude verified & old cache pruned while sibling preserved
+    // Claude verified & old cache pruned while sibling preserved (including synced engine/ tooling)
     assert.equal(fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'cache', 'redline', 'redline', syncReport.version)), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'cache', 'redline', 'redline', syncReport.version, 'engine', 'laws-sync.js')), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'cache', 'redline', 'redline', syncReport.version, 'engine', 'web-scanner.js')), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'cache', 'redline', 'redline', syncReport.version, 'engine', 'web-rules-blob.js')), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.codex', 'plugins', 'cache', 'redline', 'redline', syncReport.version, 'engine', 'laws-sync.js')), true);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.grok', 'installed-plugins', 'redline-local', 'engine', 'laws-sync.js')), true);
     assert.equal(fs.existsSync(path.join(fakeHome, '.claude', 'plugins', 'cache', 'redline', 'redline', '0.0.1')), false);
     const claudeSettings = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
     assert.equal(claudeSettings.enabledPlugins['neckbeard@neckbeard'], true);

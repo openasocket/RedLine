@@ -15,6 +15,7 @@ const {
   CHROMIUM_REQUIRED_ARGS,
   verifyDnsRebindingGuard,
   validateTargetUrl,
+  tryResolvePlaywright,
   buildChromiumLaunchConfig,
   collectWithChromium,
   runWebPrivacyScan,
@@ -794,6 +795,64 @@ test('web-scanner: emits valid TinFoil-compatible SARIF v2.1.0 and keeps default
     );
   } finally {
     await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('web-scanner: HTTP fallback hard-blocks 3xx redirects and tryResolvePlaywright resolves global npm install layout safely', async () => {
+  const tmpDir = makeTempDir('rl-web-p1p2-');
+  try {
+    // P2-3: collectWithHttpFallback rejects 3xx redirect instead of silently reporting CLEAR
+    const redirectFetch = async () => ({
+      ok: false,
+      status: 302,
+      redirected: false,
+      url: 'http://localhost:3999/',
+      headers: {
+        get: (name) => (String(name).toLowerCase() === 'location' ? 'http://169.254.169.254/latest/meta-data' : null),
+        entries: () => [['location', 'http://169.254.169.254/latest/meta-data']],
+      },
+      body: null,
+      text: async () => '',
+    });
+
+    await assert.rejects(
+      () => runWebPrivacyScan('http://localhost:3999/', {
+        root: tmpDir,
+        collector: 'http',
+        fetchFn: redirectFetch,
+        lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+      }),
+      (err) => err && err.code === 'WEB_SCAN_REDIRECT_BLOCKED',
+      'HTTP fallback must fail closed with WEB_SCAN_REDIRECT_BLOCKED on 3xx redirects'
+    );
+
+    // P1-3: tryResolvePlaywright resolves a simulated global `npm install -g playwright` prefix
+    const fakePrefix = path.join(tmpDir, 'global-npm');
+    const fakeBinDir = path.join(fakePrefix, 'bin');
+    const fakePkgDir = path.join(fakePrefix, 'lib', 'node_modules', 'playwright');
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    fs.mkdirSync(fakePkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakePkgDir, 'package.json'),
+      JSON.stringify({ name: 'playwright', version: '1.0.0', main: 'index.js' })
+    );
+    fs.writeFileSync(
+      path.join(fakePkgDir, 'index.js'),
+      'module.exports = { __fakeGlobal: true, chromium: { launch: async () => ({}) } };\n'
+    );
+    const fakeCli = path.join(fakePkgDir, 'cli.js');
+    fs.writeFileSync(fakeCli, '#!/usr/bin/env node\n', { mode: 0o755 });
+    fs.chmodSync(fakeCli, 0o755);
+    const fakeBinLink = path.join(fakeBinDir, 'playwright');
+    fs.symlinkSync(fakeCli, fakeBinLink);
+
+    const resolved = tryResolvePlaywright(
+      { PATH: fakeBinDir },
+      { includeDefaultDirs: false }
+    );
+    assert.ok(resolved && resolved.__fakeGlobal === true && typeof resolved.chromium.launch === 'function');
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

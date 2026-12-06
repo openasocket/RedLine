@@ -46,6 +46,7 @@ const DEFAULT_CURSOR_SYNC_ITEMS = Object.freeze([
   'agents',
   'hooks',
   'lib',
+  'engine',
   'assets',
 ]);
 
