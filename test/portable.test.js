@@ -153,7 +153,7 @@ test('9-harness manifests satisfy hook-key invariants, relative-path resolution,
   assert.equal(typeof ocMod.default.setup, 'function');
   assert.equal(typeof ocMod.default.server, 'function');
   assert.ok(Array.isArray(ocMod.loadBundledSkills()));
-  assert.ok(ocMod.loadBundledSkills().length >= 6);
+  assert.ok(ocMod.loadBundledSkills().length >= 7);
 });
 
 // ============================================================================
@@ -202,6 +202,8 @@ test('Repository layout matches SPEC.md and all vendored Dual Adaptive brand ass
     'skills/redline-review/agents/openai.yaml',
     'skills/redline-memory/SKILL.md',
     'skills/redline-memory/agents/openai.yaml',
+    'skills/redline-web/SKILL.md',
+    'skills/redline-web/agents/openai.yaml',
     'hooks/claude-hooks.json',
     'hooks/lib.js',
     'hooks/ensemble.js',
@@ -350,6 +352,7 @@ test('AGENTS.md and skills/redline/SKILL.md match byte-for-byte (<=110 lines), c
     'skills/redline-regulatory/SKILL.md',
     'skills/redline-review/SKILL.md',
     'skills/redline-memory/SKILL.md',
+    'skills/redline-web/SKILL.md',
   ];
   for (const rel of checkFiles) {
     const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
@@ -672,6 +675,23 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
   assert.equal(manifest.memoryNamespace, 'memory/agents/redline');
   assert.equal(manifest.enclaveAware, true);
   assert.equal(manifest.installerScript, 'scripts/install-all.js');
+  assert.deepEqual(manifest.tooling, {
+    lawsSync: 'engine/laws-sync.js',
+    webScanner: 'engine/web-scanner.js',
+    webRulesBlob: 'engine/web-rules-blob.js',
+  });
+  for (const [toolKey, relToolPath] of Object.entries(manifest.tooling)) {
+    assert.equal(typeof relToolPath, 'string', `tooling.${toolKey} must be a string`);
+    assert.equal(path.isAbsolute(relToolPath), false, `tooling.${toolKey} must be relative: ${relToolPath}`);
+    const resolvedTool = path.resolve(REPO_ROOT, relToolPath);
+    const relFromRoot = path.relative(REPO_ROOT, resolvedTool);
+    assert.equal(
+      relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot),
+      false,
+      `tooling.${toolKey} escapes repository root: ${relToolPath}`
+    );
+    assert.equal(fs.existsSync(resolvedTool), true, `tooling.${toolKey} target missing on disk: ${relToolPath}`);
+  }
   assert.deepEqual(manifest.installerTargets, {
     schemaVersion: 1,
     flag: '--harness',
@@ -688,12 +708,14 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
     .sort();
   assert.deepEqual([...manifest.skills].sort(), actualSkillDirs);
 
-  // Verify installer strict loader accepts repo-root crew-persona.json and strips installerTargets
+  // Verify installer strict loader accepts repo-root crew-persona.json and strips installerTargets & tooling
   // for Rust #[serde(deny_unknown_fields)] drop-in registry compatibility
   const expectedDropIn = { ...manifest };
   delete expectedDropIn.installerTargets;
+  delete expectedDropIn.tooling;
   const loaded = installer.loadPersonaManifest(REPO_ROOT);
   assert.equal(Object.prototype.hasOwnProperty.call(loaded, 'installerTargets'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(loaded, 'tooling'), false);
   assert.deepEqual(loaded, expectedDropIn);
 
   // (b) Hermetic drop-in presence registration & --dry-run zero-write guarantee
@@ -752,6 +774,11 @@ test('crew-persona.json matches locked §4.5 schema and scripts/install-all.js r
       Object.prototype.hasOwnProperty.call(writtenDescriptor, 'installerTargets'),
       false,
       'drop-in registry descriptor must strip installerTargets for Rust #[serde(deny_unknown_fields)]'
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(writtenDescriptor, 'tooling'),
+      false,
+      'drop-in registry descriptor must strip tooling for Rust #[serde(deny_unknown_fields)]'
     );
     assert.deepEqual(writtenDescriptor, expectedDropIn);
 
@@ -958,13 +985,15 @@ test('scripts/install-all.js supports selective --harness / --harnesses targetin
       );
     }
 
-    // Verify drop-in descriptor strips installerTargets while repo crew-persona.json retains it
+    // Verify drop-in descriptor strips installerTargets & tooling while repo crew-persona.json retains them
     const dropInPath = path.join(fakeCrewDir, 'registry', 'personas', 'redline.json');
     assert.equal(fs.existsSync(dropInPath), true);
     const dropInJson = JSON.parse(fs.readFileSync(dropInPath, 'utf8'));
     assert.equal(Object.prototype.hasOwnProperty.call(dropInJson, 'installerTargets'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(dropInJson, 'tooling'), false);
     const repoManifest = readJson('crew-persona.json');
     assert.ok(repoManifest.installerTargets && Array.isArray(repoManifest.installerTargets.harnesses));
+    assert.ok(repoManifest.tooling && repoManifest.tooling.webScanner === 'engine/web-scanner.js');
 
     // Verify all 9 harnesses have proper display labels (never "undefined (cursor)") in default dry-run report
     const allDry = installer.syncAllHarnesses({
@@ -1058,15 +1087,21 @@ test('package.json defines a tight "files" allowlist and npm pack --dry-run --js
     'pi-extension/index.js',
     'agents/redline.md',
     'skills/redline/SKILL.md',
+    'skills/redline-web/SKILL.md',
+    'skills/redline-web/agents/openai.yaml',
     'rules/redline.mdc',
     'hooks/guard.js',
     'hooks/claude-hooks.json',
     'hooks/cursor-hooks.json',
     'lib/fs-safe.js',
+    'engine/laws-sync.js',
+    'engine/web-rules-blob.js',
+    'engine/web-scanner.js',
     'templates/sparks.yaml',
     '.crew/sparks.example.yaml',
     '.crew/universe-links.json',
     'scripts/install-all.js',
+    'scripts/install-tools.js',
     'scripts/cursor-sync.js',
     'scripts/codex-config.js',
     'scripts/antigravity-mode.js',

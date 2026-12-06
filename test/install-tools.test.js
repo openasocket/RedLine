@@ -47,9 +47,9 @@ function runCli(args, envOverrides = {}) {
 
 test('buildInstallPlan + executeInstallPlan dry-run across darwin, linux, and win32 never invokes spawnFn', () => {
   const platformManagers = {
-    darwin: { brew: '/opt/homebrew/bin/brew', uv: '/opt/homebrew/bin/uv' },
-    linux: { brew: '/usr/local/bin/brew', cargo: '/usr/bin/cargo', uv: '/usr/bin/uv' },
-    win32: { winget: 'C:\\Windows\\System32\\winget.exe', cargo: 'C:\\cargo\\cargo.exe', uv: 'C:\\uv\\uv.exe' },
+    darwin: { brew: '/opt/homebrew/bin/brew', uv: '/opt/homebrew/bin/uv', npm: '/opt/homebrew/bin/npm' },
+    linux: { brew: '/usr/local/bin/brew', cargo: '/usr/bin/cargo', uv: '/usr/bin/uv', npm: '/usr/bin/npm' },
+    win32: { winget: 'C:\\Windows\\System32\\winget.exe', cargo: 'C:\\cargo\\cargo.exe', uv: 'C:\\uv\\uv.exe', npm: 'C:\\nodejs\\npm.exe' },
   };
 
   for (const [platform, managers] of Object.entries(platformManagers)) {
@@ -64,8 +64,8 @@ test('buildInstallPlan + executeInstallPlan dry-run across darwin, linux, and wi
 
     assert.equal(plan.platform, platform);
     assert.equal(plan.framing, FRAMING);
-    assert.equal(plan.totalSelected, 5, `${platform}: expected all 5 tools selected`);
-    assert.equal(plan.toInstall, 5, `${platform}: every tool should resolve a manager`);
+    assert.equal(plan.totalSelected, 6, `${platform}: expected all 6 tools selected`);
+    assert.equal(plan.toInstall, 6, `${platform}: every tool should resolve a manager`);
 
     let spawnCalls = 0;
     const report = installer.executeInstallPlan(plan, {
@@ -79,7 +79,7 @@ test('buildInstallPlan + executeInstallPlan dry-run across darwin, linux, and wi
     assert.equal(spawnCalls, 0, `${platform}: dry-run invoked spawnFn`);
     assert.equal(report.dryRun, true);
     assert.equal(report.framing, FRAMING);
-    assert.equal(report.summary.wouldInstall, 5);
+    assert.equal(report.summary.wouldInstall, 6);
     assert.equal(report.summary.installed, 0);
     assert.equal(report.summary.failed, 0);
 
@@ -106,14 +106,14 @@ test('CLI --check --json and --dry-run --json across darwin, linux, and win32 ne
 
   // Place trap package manager scripts on PATH that would create a sentinel file if invoked.
   const trapBody = `#!/bin/sh\necho "INVOKED" > "${sentinel}"\nexit 99\n`;
-  for (const mgr of ['brew', 'cargo', 'uv', 'pipx', 'python3', 'apt-get', 'dnf', 'pacman', 'sudo']) {
+  for (const mgr of ['brew', 'cargo', 'npm', 'uv', 'pipx', 'python3', 'apt-get', 'dnf', 'pacman', 'sudo']) {
     makeFakeExecutable(fakeBin, mgr, trapBody);
   }
 
   // Place win32 sentinel executables (extension .exe for win32 PATHEXT matching).
   const winBin = path.join(tmp, 'winbin');
   fs.mkdirSync(winBin, { recursive: true });
-  for (const mgr of ['winget.exe', 'scoop.exe', 'choco.exe', 'cargo.exe', 'uv.exe']) {
+  for (const mgr of ['winget.exe', 'scoop.exe', 'choco.exe', 'cargo.exe', 'npm.exe', 'uv.exe']) {
     makeFakeExecutable(winBin, mgr, trapBody);
   }
 
@@ -141,7 +141,9 @@ test('CLI --check --json and --dry-run --json across darwin, linux, and win32 ne
     assert.equal(checkJson.platform, platform);
     assert.equal(checkJson.dryRun, true);
     assert.equal(checkJson.framing, FRAMING);
-    assert.equal(checkJson.summary.total, 5, '--check defaults to all 5 tools');
+    assert.equal(checkJson.summary.total, 6, '--check defaults to all 6 tools (including optional web playwright)');
+    const pwEntry = checkJson.results.find((r) => r.id === 'playwright');
+    assert.ok(pwEntry && pwEntry.category === 'web' && pwEntry.optional === true, '--check must report optional web playwright');
 
     const dryRes = runCli(['--dry-run', '--category', 'core', '--platform', platform, '--json'], baseEnv);
     assert.equal(dryRes.status, 0, `--dry-run ${platform} stderr=${dryRes.stderr}`);
@@ -154,9 +156,15 @@ test('CLI --check --json and --dry-run --json across darwin, linux, and win32 ne
     assert.equal(dryJson.dryRun, true);
     assert.equal(dryJson.summary.total, 4, '--dry-run --category core selects 4 core tools');
     assert.ok(
-      !dryJson.results.some((r) => r.id === 'scancode-toolkit'),
-      'core category must exclude optional scancode-toolkit'
+      !dryJson.results.some((r) => r.id === 'scancode-toolkit' || r.id === 'playwright'),
+      'core category must exclude optional scancode-toolkit and playwright'
     );
+
+    const webRes = runCli(['--dry-run', '--category', 'web', '--platform', platform, '--json'], baseEnv);
+    assert.equal(webRes.status, 0, `--dry-run --category web ${platform} stderr=${webRes.stderr}`);
+    const webJson = JSON.parse(webRes.stdout);
+    assert.equal(webJson.summary.total, 1, '--category web selects only optional playwright');
+    assert.equal(webJson.results[0].id, 'playwright');
   }
 
   assert.equal(
