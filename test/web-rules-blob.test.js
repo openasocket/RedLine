@@ -77,13 +77,26 @@ test('web-rules-blob: generates deterministic schemaVersion 1 blob passing full 
     assert.ok(blob1.privacySignals.headers.permissionsPolicy);
     assert.ok(blob1.privacySignals.headers.contentSecurityPolicy);
 
-    // Check statutory mappings for REDLINE-WEB-001..REDLINE-WEB-012
+    // Check statutory mappings for REDLINE-WEB-001..REDLINE-WEB-012 (including non-null dataset enrichment)
     for (const rule of blob1.rules) {
       assert.match(rule.id, /^REDLINE-WEB-\d{3}$/);
       assert.ok(rule.statutoryMapping.rubricIds.length > 0, `${rule.id} must map to rubricIds`);
       assert.ok(rule.statutoryMapping.lawControlIds.length > 0, `${rule.id} must map to lawControlIds`);
       assert.ok(rule.statutes.length > 0, `${rule.id} must list statutes`);
+      for (const rub of rule.statutoryMapping.rubrics) {
+        assert.ok(rub.title && rub.domain && rub.severity, `${rule.id} rubric ${rub.id} must resolve non-null enrichment`);
+      }
+      for (const ctl of rule.statutoryMapping.lawControls) {
+        assert.ok(ctl.statute && ctl.jurisdiction && ctl.article, `${rule.id} lawControl ${ctl.id} must resolve non-null enrichment`);
+      }
     }
+
+    // Tampered rulesetSha256 must fail validateWebRulesBlob
+    const tampered = structuredClone(blob1);
+    tampered.rules[0].severity = 'WARN';
+    const tamperedValidation = validateWebRulesBlob(tampered);
+    assert.equal(tamperedValidation.valid, false, 'Tampered rules blob must fail rulesetSha256 integrity validation');
+    assert.ok(tamperedValidation.errors.some((e) => e.includes('digest mismatch')));
   } finally {
     fs.rmSync(tmpCfg, { recursive: true, force: true });
   }

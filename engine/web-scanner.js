@@ -36,6 +36,7 @@
 //      bytes; full evidence and oversized SARIF reports write atomically to
 //      `.local/redline-web/` or `--out <path>` via `lib/fs-safe.js` (`O_NOFOLLOW`).
 
+const dns = require('node:dns');
 const net = require('node:net');
 const path = require('node:path');
 
@@ -114,6 +115,37 @@ const CHROMIUM_REQUIRED_ARGS = Object.freeze([
   '--disable-extensions',
   '--incognito',
 ]);
+
+const CHROMIUM_BENIGN_EXTRA_ARG_PATTERNS = Object.freeze([
+  /^--window-size=\d{2,4},\d{2,4}$/,
+  /^--lang=[A-Za-z0-9_-]{2,16}$/,
+  /^--disable-gpu$/,
+  /^--mute-audio$/,
+]);
+
+const CHROMIUM_ENV_ALLOWLIST = Object.freeze([
+  'PATH',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'DISPLAY',
+  'WAYLAND_DISPLAY',
+  'XDG_RUNTIME_DIR',
+  'SYSTEMROOT',
+  'COMSPEC',
+]);
+
+const VALID_SAMESITE_MAP = Object.freeze({
+  strict: 'Strict',
+  lax: 'Lax',
+  none: 'None',
+});
+
+const MAX_CAPTURED_REQUEST_URLS = 256;
 
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
@@ -210,19 +242,46 @@ function classifyIpAddress(rawIp) {
     }
     // IPv4-mapped (::ffff:0:0/96)
     if (prefixZero && h[5] === 0xffff) {
-      return classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      const embedded = classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      if (embedded.blocked || embedded.loopback) {
+        return { kind: 'ipv4-mapped-blocked', blocked: true, reason: `Blocked IPv4-mapped IPv6 (${ip})` };
+      }
+      return { kind: 'ipv4-mapped-v6', blocked: false };
     }
     // IPv4-translated (::ffff:0:0:0/96)
     if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
-      return classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      const embedded = classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      if (embedded.blocked || embedded.loopback) {
+        return { kind: 'ipv4-translated-blocked', blocked: true, reason: `Blocked IPv4-translated IPv6 (${ip})` };
+      }
+      return { kind: 'ipv4-translated-v6', blocked: false };
     }
     // Deprecated IPv4-compatible (::/96)
     if (prefixZero && h[5] === 0) {
-      return classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      const embedded = classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      if (embedded.blocked || embedded.loopback) {
+        return { kind: 'ipv4-compat-blocked', blocked: true, reason: `Blocked IPv4-compatible IPv6 (${ip})` };
+      }
+      return { kind: 'ipv4-compat-v6', blocked: false };
     }
-    // NAT64 well-known (64:ff9b::/96) & local-use (64:ff9b:1::/48)
-    if (h[0] === 0x0064 && h[1] === 0xff9b && ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 0x0001)) {
-      return classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+    // NAT64 well-known (64:ff9b::/96)
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      const embedded = classifyIpAddress(hextetsToIpv4(h[6], h[7]));
+      if (embedded.blocked || embedded.loopback) {
+        return { kind: 'nat64-blocked', blocked: true, reason: `Blocked NAT64 IPv6 (${ip})` };
+      }
+      return { kind: 'nat64-v6', blocked: false };
+    }
+    // NAT64 local-use (64:ff9b:1::/48, RFC 8215), 6to4 (2002::/16), Teredo (2001:0000::/32):
+    // Block transition/tunneling prefixes outright so embedded IPv4 metadata/loopback cannot bypass SSRF.
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) {
+      return { kind: 'nat64-local-blocked', blocked: true, reason: `Blocked NAT64 local-use IPv6 (${ip})` };
+    }
+    if (h[0] === 0x2002) {
+      return { kind: '6to4-blocked', blocked: true, reason: `Blocked 6to4 transition IPv6 (${ip})` };
+    }
+    if (h[0] === 0x2001 && h[1] === 0x0000) {
+      return { kind: 'teredo-blocked', blocked: true, reason: `Blocked Teredo transition IPv6 (${ip})` };
     }
     // AWS IPv6 IMDS (fd00:ec2::254)
     if (h[0] === 0xfd00 && h[1] === 0x0ec2 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 0x0254) {
@@ -246,8 +305,83 @@ function isLoopbackHost(hostname) {
   const h = normalizeHostname(hostname);
   if (!h) return false;
   if (LOOPBACK_HOSTS.has(h) || h.endsWith('.localhost')) return true;
-  const cls = classifyIpAddress(h);
-  return cls.loopback === true;
+  if (net.isIPv4(h)) {
+    const octets = parseIpv4Octets(h);
+    return Boolean(octets && octets[0] === 127);
+  }
+  if (net.isIPv6(h)) {
+    const hextets = parseIpv6Hextets(h);
+    return Boolean(
+      hextets &&
+        hextets[0] === 0 &&
+        hextets[1] === 0 &&
+        hextets[2] === 0 &&
+        hextets[3] === 0 &&
+        hextets[4] === 0 &&
+        hextets[5] === 0 &&
+        hextets[6] === 0 &&
+        hextets[7] === 1
+    );
+  }
+  return false;
+}
+
+async function verifyDnsRebindingGuard(hostname, options = {}) {
+  const h = normalizeHostname(hostname);
+  if (!h) {
+    throw makeSafeError('WEB_SCAN_SSRF_BLOCKED', 'Empty hostname rejected by DNS guard');
+  }
+  if (net.isIP(h) !== 0 || h === 'localhost' || h.endsWith('.localhost')) {
+    return { skipped: true, addresses: [h] };
+  }
+
+  const lookupFn =
+    typeof options.lookupFn === 'function'
+      ? options.lookupFn
+      : (name, opts) => dns.promises.lookup(name, opts);
+
+  const normalizeAddrs = (records) => {
+    const list = Array.isArray(records) ? records : records ? [records] : [];
+    const addrs = list
+      .map((r) => normalizeHostname(typeof r === 'string' ? r : r && r.address))
+      .filter(Boolean);
+    return [...new Set(addrs)].sort();
+  };
+
+  let first;
+  let second;
+  try {
+    first = normalizeAddrs(await lookupFn(h, { all: true, verbatim: true }));
+    second = normalizeAddrs(await lookupFn(h, { all: true, verbatim: true }));
+  } catch (err) {
+    throw makeSafeError(
+      'WEB_SCAN_DNS_FAILED',
+      `DNS resolution failed for target host (${scrubString((err && err.message) || 'lookup error', 100)})`
+    );
+  }
+
+  if (first.length === 0 || second.length === 0) {
+    throw makeSafeError('WEB_SCAN_SSRF_BLOCKED', 'Target hostname returned no DNS A/AAAA records');
+  }
+  if (first.length !== second.length || first.some((ip, i) => ip !== second[i])) {
+    throw makeSafeError(
+      'WEB_SCAN_SSRF_BLOCKED',
+      'DNS rebinding suspected: resolved IP set shifted between consecutive lookups'
+    );
+  }
+
+  const allowLoopback = isLoopbackHost(h);
+  for (const ip of first) {
+    const cls = classifyIpAddress(ip);
+    if (cls.blocked) {
+      throw makeSafeError('WEB_SCAN_SSRF_BLOCKED', `DNS resolved target to blocked address: ${cls.reason}`);
+    }
+    if (cls.loopback && !allowLoopback) {
+      throw makeSafeError('WEB_SCAN_SSRF_BLOCKED', 'DNS resolved non-loopback target to loopback address');
+    }
+  }
+
+  return { skipped: false, addresses: first };
 }
 
 function isBlockedMetadataHost(hostname) {
@@ -275,41 +409,52 @@ function loadScopeAllowlist(scopeFilePath) {
   const allowedOrigins = new Set();
 
   const trimmed = raw.trim();
-  if (trimmed.startsWith('{')) {
-    const obj = readJsonObjectSafe(resolved, {
-      maxBytes: MAX_SCOPE_FILE_BYTES,
-      label: 'web-scanner scope file',
-    });
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    let obj;
+    try {
+      obj = JSON.parse(raw);
+    } catch (err) {
+      throw makeSafeError('WEB_SCAN_INVALID_SCOPE', `Invalid JSON in scope file: ${err.message}`);
+    }
+    if (!isPlainObject(obj)) {
+      throw makeSafeError('WEB_SCAN_INVALID_SCOPE', 'JSON scope file must be a plain object');
+    }
     const hostList = Array.isArray(obj.allowedHosts) ? obj.allowedHosts : [];
     const originList = Array.isArray(obj.allowedOrigins) ? obj.allowedOrigins : [];
     for (const h of hostList) {
-      if (typeof h === 'string' && h.trim() && !h.includes('*')) {
-        allowedHosts.add(normalizeHostname(h));
+      if (typeof h !== 'string' || !h.trim()) continue;
+      if (h.includes('*')) {
+        throw makeSafeError('WEB_SCAN_INVALID_SCOPE', 'Wildcard host entries are prohibited in scope file');
       }
+      allowedHosts.add(normalizeHostname(h));
     }
     for (const o of originList) {
-      if (typeof o === 'string' && o.trim() && !o.includes('*')) {
-        try {
-          const u = new URL(o.trim());
-          if (u.protocol === 'http:' || u.protocol === 'https:') {
-            allowedOrigins.add(u.origin.toLowerCase());
-            allowedHosts.add(normalizeHostname(u.hostname));
-          }
-        } catch {
-          // ignore malformed entry; fail closed if no match
+      if (typeof o !== 'string' || !o.trim()) continue;
+      if (o.includes('*')) {
+        throw makeSafeError('WEB_SCAN_INVALID_SCOPE', 'Wildcard origin entries are prohibited in scope file');
+      }
+      try {
+        const u = new URL(o.trim());
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+          // Scope origins strictly by exact scheme + host + port (never widen to allowedHosts).
+          allowedOrigins.add(u.origin.toLowerCase());
         }
+      } catch {
+        // ignore malformed entry; fail closed if no match
       }
     }
   } else {
     // Plain newline-delimited allowlist of hostnames or http(s) origins (comments starting with # ignored)
     for (const line of raw.split(/\r?\n/)) {
       const entry = line.trim();
-      if (!entry || entry.startsWith('#') || entry.includes('*')) continue;
+      if (!entry || entry.startsWith('#')) continue;
+      if (entry.includes('*')) {
+        throw makeSafeError('WEB_SCAN_INVALID_SCOPE', 'Wildcard entries are prohibited in scope file');
+      }
       if (/^https?:\/\//i.test(entry)) {
         try {
           const u = new URL(entry);
           allowedOrigins.add(u.origin.toLowerCase());
-          allowedHosts.add(normalizeHostname(u.hostname));
         } catch {
           // skip invalid line
         }
@@ -330,7 +475,7 @@ function validateTargetUrl(rawUrl, options = {}) {
   const enclaveState = resolveEnclaveState({
     enclave: opts.enclave,
     env,
-    root: opts.root,
+    root: opts.root || process.cwd(),
     ledger: opts.ledger,
     compartment: opts.compartment,
   });
@@ -408,6 +553,7 @@ function validateTargetUrl(rawUrl, options = {}) {
 
   return {
     url: parsed.toString(),
+    displayUrl: sanitizeDisplayUrl(parsed.toString()),
     origin: parsed.origin,
     protocol: parsed.protocol,
     hostname,
@@ -416,6 +562,16 @@ function validateTargetUrl(rawUrl, options = {}) {
     authSource,
     enclaveState,
   };
+}
+
+function sanitizeDisplayUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    const safePath = sanitizeWebSnippet(u.pathname || '/', 160).replace(/\s+/g, '');
+    return `${u.origin}${safePath.startsWith('/') ? safePath : '/' + safePath}`;
+  } catch {
+    return sanitizeWebSnippet(String(rawUrl || ''), 160);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -480,15 +636,17 @@ function parseSetCookieHeaders(rawCookies, nowMs = Date.now()) {
       const v = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
       if (k === 'httponly') httpOnly = true;
       else if (k === 'secure') secure = true;
-      else if (k === 'samesite') sameSite = v ? v.charAt(0).toUpperCase() + v.slice(1).toLowerCase() : '';
-      else if (k === 'max-age') {
+      else if (k === 'samesite') {
+        const lower = v.toLowerCase();
+        sameSite = hasOwn(VALID_SAMESITE_MAP, lower) ? VALID_SAMESITE_MAP[lower] : (v ? 'Invalid' : '');
+      } else if (k === 'max-age') {
         const n = Number(v);
         if (Number.isFinite(n)) maxAgeSeconds = n;
       } else if (k === 'expires') {
         const ts = Date.parse(v);
         if (Number.isFinite(ts)) expiresAt = ts;
       } else if (k === 'domain') {
-        domain = normalizeHostname(v.replace(/^\./, ''));
+        domain = sanitizeWebSnippet(normalizeHostname(v.replace(/^\./, '')), 120) || null;
       } else if (k === 'path' && v) {
         cookiePath = sanitizeWebSnippet(v, 80);
       }
@@ -641,30 +799,54 @@ function normalizeTimeoutMs(raw) {
   return Math.min(Math.max(Math.floor(n), MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
 }
 
-async function readBoundedBody(response, maxBytes) {
-  if (response && response.headers && typeof response.headers.get === 'function') {
-    const clRaw = response.headers.get('content-length');
-    if (clRaw !== null && clRaw !== undefined && String(clRaw).trim() !== '') {
-      const cl = Number(String(clRaw).trim());
-      if (Number.isFinite(cl) && cl > maxBytes) {
-        throw makeSafeError('WEB_SCAN_RESPONSE_TOO_LARGE', `Response Content-Length exceeds ${maxBytes} byte cap`);
-      }
+function raceWithSignal(promise, signal, onAbort) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    if (typeof onAbort === 'function') {
+      try { onAbort(); } catch { /* ignore */ }
     }
+    return Promise.reject(signal.reason || makeSafeError('WEB_SCAN_TIMEOUT', 'Request timed out'));
   }
+  return new Promise((resolve, reject) => {
+    const onAbortEvent = () => {
+      if (typeof onAbort === 'function') {
+        try { onAbort(); } catch { /* ignore */ }
+      }
+      reject(signal.reason || makeSafeError('WEB_SCAN_TIMEOUT', 'Request timed out'));
+    };
+    signal.addEventListener('abort', onAbortEvent, { once: true });
+    Promise.resolve(promise).then(
+      (val) => {
+        signal.removeEventListener('abort', onAbortEvent);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbortEvent);
+        reject(err);
+      }
+    );
+  });
+}
 
+async function readBoundedBody(response, maxBytes, signal = null) {
   if (response && response.body && typeof response.body.getReader === 'function') {
     const reader = response.body.getReader();
     const chunks = [];
     let total = 0;
+    const cancelReader = () => {
+      try {
+        const p = reader.cancel();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch { /* ignore */ }
+    };
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await raceWithSignal(reader.read(), signal, cancelReader);
         if (done) break;
         const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
         total += buf.length;
         if (total > maxBytes) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-          // Keep bounded prefix up to maxBytes so large HTML pages can still be scanned safely.
+          cancelReader();
           const allowed = buf.subarray(0, Math.max(0, buf.length - (total - maxBytes)));
           if (allowed.length > 0) chunks.push(allowed);
           return { text: Buffer.concat(chunks).toString('utf8'), truncated: true };
@@ -678,7 +860,7 @@ async function readBoundedBody(response, maxBytes) {
   }
 
   if (response && typeof response.text === 'function') {
-    const raw = String(await response.text());
+    const raw = String(await raceWithSignal(response.text(), signal));
     if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
       return { text: Buffer.from(raw, 'utf8').subarray(0, maxBytes).toString('utf8'), truncated: true };
     }
@@ -691,6 +873,10 @@ async function readBoundedBody(response, maxBytes) {
 async function safeBoundedFetch(rawUrl, init = {}, options = {}) {
   // Always re-validate every URL against enclave + SSRF/metadata + authorization rules.
   const validated = validateTargetUrl(rawUrl, options.validationOpts);
+  // Enforce DNS resolution & rebinding guard whenever using live DNS or an injected lookupFn.
+  if (typeof options.lookupFn === 'function' || typeof options.fetchFn !== 'function') {
+    await verifyDnsRebindingGuard(validated.hostname, { lookupFn: options.lookupFn });
+  }
   const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : globalThis.fetch;
   if (typeof fetchFn !== 'function') {
     throw makeSafeError('WEB_SCAN_FETCH_UNAVAILABLE', 'Node fetch implementation is unavailable');
@@ -705,23 +891,26 @@ async function safeBoundedFetch(rawUrl, init = {}, options = {}) {
   if (typeof timer.unref === 'function') timer.unref();
 
   try {
-    const response = await fetchFn(validated.url, {
-      method: 'GET',
-      ...init,
-      redirect: 'manual',
-      signal: controller.signal,
-    });
+    const response = await raceWithSignal(
+      fetchFn(validated.url, {
+        method: 'GET',
+        ...init,
+        redirect: 'manual',
+        signal: controller.signal,
+      }),
+      controller.signal
+    );
     if (!response || typeof response !== 'object') {
       throw makeSafeError('WEB_SCAN_BAD_RESPONSE', 'Target returned empty response');
     }
     const status = Number(response.status) || 0;
     const headers = normalizeHeadersMap(response.headers);
     const setCookies = getSetCookieArrayFromHeaders(response.headers);
-    const { text, truncated } = await readBoundedBody(response, maxBytes);
+    const { text, truncated } = await readBoundedBody(response, maxBytes, controller.signal);
     return {
       ok: status >= 200 && status < 300,
       status,
-      url: validated.url,
+      url: validated.displayUrl,
       headers,
       setCookies,
       bodyText: text,
@@ -767,23 +956,37 @@ function discoverPolicyCandidates(links, targetOrigin, rulesBlob) {
   return discovered;
 }
 
+function buildChromiumChildEnv(sourceEnv = process.env) {
+  const scrubbed = scrubChildEnv(sourceEnv || {});
+  const env = {};
+  for (const key of CHROMIUM_ENV_ALLOWLIST) {
+    if (hasOwn(scrubbed, key) && typeof scrubbed[key] === 'string' && scrubbed[key].length > 0) {
+      env[key] = scrubbed[key];
+    }
+  }
+  return env;
+}
+
 function buildChromiumLaunchConfig(options = {}) {
   const opts = isPlainObject(options) ? options : {};
-  const scrubbedEnv = scrubChildEnv(opts.env || process.env);
-  const extraArgs = Array.isArray(opts.extraArgs)
-    ? opts.extraArgs.filter((a) => typeof a === 'string' && a.startsWith('--') && !a.includes('\0'))
+  const minimalEnv = buildChromiumChildEnv(opts.env || process.env);
+  const safeExtraArgs = Array.isArray(opts.extraArgs)
+    ? opts.extraArgs.filter(
+        (a) =>
+          typeof a === 'string' &&
+          !a.includes('\0') &&
+          CHROMIUM_BENIGN_EXTRA_ARG_PATTERNS.some((re) => re.test(a))
+      )
     : [];
 
-  // Deduplicate while strictly preserving required security/keychain args.
-  const args = [...CHROMIUM_REQUIRED_ARGS];
-  for (const a of extraArgs) {
-    if (!args.includes(a)) args.push(a);
-  }
+  // Place benign extra args FIRST and CHROMIUM_REQUIRED_ARGS LAST so Chromium's
+  // last-flag-wins parsing can never override security/keychain flags.
+  const args = [...new Set([...safeExtraArgs, ...CHROMIUM_REQUIRED_ARGS])];
 
   return {
     headless: true,
     shell: false,
-    env: scrubbedEnv,
+    env: minimalEnv,
     args,
     incognito: true,
     timeout: normalizeTimeoutMs(opts.timeoutMs),
@@ -807,6 +1010,29 @@ async function collectWithChromium(targetInfo, rulesBlob, options = {}) {
     throw makeSafeError('WEB_SCAN_CHROMIUM_UNAVAILABLE', 'Playwright/Chromium is not installed');
   }
 
+  // Enforce DNS rebinding guard and pre-flight redirect check (Playwright page.route does NOT
+  // intercept HTTP 3xx server redirects, so reject 3xx before launching/navigating Chromium).
+  if (typeof options.lookupFn === 'function' || typeof options.fetchFn !== 'function') {
+    await verifyDnsRebindingGuard(targetInfo.hostname, { lookupFn: options.lookupFn });
+  }
+  const preflight = await safeBoundedFetch(
+    targetInfo.url,
+    { headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1' } },
+    {
+      fetchFn: options.fetchFn,
+      lookupFn: options.lookupFn,
+      timeoutMs: options.timeoutMs,
+      maxBytes: 4096,
+      validationOpts: options.validationOpts,
+    }
+  );
+  if (preflight.status >= 300 && preflight.status < 400) {
+    throw makeSafeError(
+      'WEB_SCAN_REDIRECT_BLOCKED',
+      `HTTP ${preflight.status} redirect rejected before Chromium navigation`
+    );
+  }
+
   const launchConfig = buildChromiumLaunchConfig({
     env: options.env,
     timeoutMs: options.timeoutMs,
@@ -822,59 +1048,91 @@ async function collectWithChromium(targetInfo, rulesBlob, options = {}) {
   const runBrowserPass = async (extraHeaders = {}) => {
     const context = await browser.newContext({
       ignoreHTTPSErrors: false,
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      permissions: [],
       extraHTTPHeaders: extraHeaders,
     });
-    const page = await context.newPage();
-    const requestUrls = [];
-    const responseHeaders = {};
-
-    await page.route('**/*', async (route) => {
-      const reqUrl = route.request().url();
-      try {
-        const parsed = new URL(reqUrl);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          return route.abort();
-        }
-        const host = normalizeHostname(parsed.hostname);
-        if (isBlockedMetadataHost(host) || classifyIpAddress(host).blocked) {
-          return route.abort();
-        }
-        requestUrls.push(reqUrl);
-        // Only actually perform network requests to the authorized target origin; abort external
-        // third-party trackers AFTER recording them so passive scanning never leaks beacons!
-        if (parsed.origin !== targetInfo.origin) {
-          return route.abort();
-        }
-      } catch {
-        return route.abort();
-      }
-      return route.continue();
-    });
-
     try {
+      const page = await context.newPage();
+      const requestUrls = [];
+      const responseHeaders = {};
+
+      const routeHandler = async (route) => {
+        const reqUrl = route.request().url();
+        try {
+          const parsed = new URL(reqUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return route.abort();
+          }
+          if (parsed.username || parsed.password) {
+            return route.abort();
+          }
+          const host = normalizeHostname(parsed.hostname);
+          if (isBlockedMetadataHost(host) || classifyIpAddress(host).blocked) {
+            return route.abort();
+          }
+          if (requestUrls.length < MAX_CAPTURED_REQUEST_URLS) {
+            requestUrls.push(reqUrl);
+          }
+          // Only actually perform network requests to the authorized target origin; abort external
+          // third-party trackers AFTER recording them so passive scanning never leaks beacons!
+          if (parsed.origin !== targetInfo.origin) {
+            return route.abort();
+          }
+        } catch {
+          return route.abort();
+        }
+        return route.continue();
+      };
+
+      if (typeof context.route === 'function') {
+        await context.route('**/*', routeHandler);
+      } else if (typeof page.route === 'function') {
+        await page.route('**/*', routeHandler);
+      }
+
       const resp = await page.goto(targetInfo.url, {
         waitUntil: 'domcontentloaded',
         timeout: launchConfig.timeout,
       });
       const status = resp ? resp.status() : 0;
+      if (resp && typeof resp.url === 'function') {
+        const finalUrl = resp.url();
+        if (typeof finalUrl === 'string' && finalUrl.trim()) {
+          let parsedFinal;
+          try {
+            parsedFinal = new URL(finalUrl);
+          } catch {
+            throw makeSafeError('WEB_SCAN_REDIRECT_BLOCKED', 'Chromium landed on invalid URL');
+          }
+          if (parsedFinal.origin !== targetInfo.origin) {
+            throw makeSafeError('WEB_SCAN_REDIRECT_BLOCKED', 'Chromium redirected off authorized target origin');
+          }
+        }
+      }
       if (resp) {
         const h = await resp.allHeaders();
         Object.assign(responseHeaders, normalizeHeadersMap(h));
       }
       const html = (await page.content()).slice(0, MAX_HTML_BYTES);
-      const browserCookies = (await context.cookies()).map((c) => ({
-        name: sanitizeWebSnippet(c.name, 80),
-        httpOnly: Boolean(c.httpOnly),
-        secure: Boolean(c.secure),
-        sameSite: c.sameSite || null,
-        lifetimeDays:
-          typeof c.expires === 'number' && c.expires > 0
-            ? Math.max(0, Math.round(((c.expires * 1000 - Date.now()) / 86400000) * 10) / 10)
-            : null,
-        domain: normalizeHostname(c.domain || ''),
-        path: sanitizeWebSnippet(c.path || '/', 80),
-        source: 'browser-cookie',
-      }));
+      const browserCookies = (await context.cookies()).map((c) => {
+        const rawSs = String(c.sameSite || '').trim().toLowerCase();
+        const safeSameSite = hasOwn(VALID_SAMESITE_MAP, rawSs) ? VALID_SAMESITE_MAP[rawSs] : (rawSs ? 'Invalid' : null);
+        return {
+          name: sanitizeWebSnippet(c.name, 80),
+          httpOnly: Boolean(c.httpOnly),
+          secure: Boolean(c.secure),
+          sameSite: safeSameSite,
+          lifetimeDays:
+            typeof c.expires === 'number' && c.expires > 0
+              ? Math.max(0, Math.round(((c.expires * 1000 - Date.now()) / 86400000) * 10) / 10)
+              : null,
+          domain: sanitizeWebSnippet(normalizeHostname(c.domain || ''), 120) || null,
+          path: sanitizeWebSnippet(c.path || '/', 80),
+          source: 'browser-cookie',
+        };
+      });
       const storageKeys = await page.evaluate(() => {
         const keys = [];
         try {
@@ -940,6 +1198,7 @@ async function fetchGpcWellKnown(targetInfo, options) {
       { headers: { Accept: 'application/json', 'Sec-GPC': '1' } },
       {
         fetchFn: options.fetchFn,
+        lookupFn: options.lookupFn,
         timeoutMs: options.timeoutMs,
         maxBytes: MAX_GPC_JSON_BYTES,
         validationOpts: options.validationOpts,
@@ -1018,6 +1277,7 @@ async function fetchDiscoveredPolicies(targetInfo, links, rulesBlob, options) {
         { headers: { Accept: 'text/html,text/plain;q=0.9,*/*;q=0.1' } },
         {
           fetchFn: options.fetchFn,
+          lookupFn: options.lookupFn,
           timeoutMs: options.timeoutMs,
           maxBytes: MAX_POLICY_BYTES,
           validationOpts: options.validationOpts,
@@ -1027,16 +1287,19 @@ async function fetchDiscoveredPolicies(targetInfo, links, rulesBlob, options) {
       const plain = stripHtmlToPlainText(res.bodyText);
       const sanitizedPlain = sanitizeUntrustedText(plain, 8192);
       const fenced = fenceWebText(plain, 4096);
+      const fencedPreview = fenceWebText(plain, 512);
+      const safePageUrl = sanitizeDisplayUrl(cand.url);
       if (cand.fallbackProbe && discovered.privacyPolicy.length === 0) {
-        discovered.privacyPolicy.push({ href: cand.url, text: 'Privacy Policy (well-known path)' });
+        discovered.privacyPolicy.push({ href: safePageUrl, text: 'Privacy Policy (well-known path)' });
       }
       fetchedPages.push({
         kind: cand.kind,
-        url: cand.url,
+        url: safePageUrl,
         status: res.status,
         truncated: res.truncated,
-        sanitizedText: sanitizedPlain,
+        _analysisText: sanitizedPlain,
         fencedExcerpt: fenced,
+        fencedPreview,
       });
     } catch {
       // ignore unreachable fallback probe
@@ -1058,6 +1321,7 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
     { headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1' } },
     {
       fetchFn: options.fetchFn,
+      lookupFn: options.lookupFn,
       timeoutMs: options.timeoutMs,
       maxBytes: MAX_HTML_BYTES,
       validationOpts,
@@ -1085,6 +1349,7 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
     { headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', 'Sec-GPC': '1', DNT: '1' } },
     {
       fetchFn: options.fetchFn,
+      lookupFn: options.lookupFn,
       timeoutMs: options.timeoutMs,
       maxBytes: MAX_HTML_BYTES,
       validationOpts,
@@ -1179,7 +1444,7 @@ function detectTrackersInPass(passData, targetHostname, rulesBlob) {
       const reqHost = normalizeHostname(parsed.hostname);
       const isThirdParty = reqHost && reqHost !== targetHostname;
       if (isThirdParty && (tracker.hosts || []).some((h) => hostMatchesPattern(reqHost, h))) {
-        addHit(tracker, `host:${reqHost}`);
+        addHit(tracker, `host:${sanitizeWebSnippet(reqHost, 80)}`);
         continue;
       }
       const urlLower = rawUrl.toLowerCase();
@@ -1188,7 +1453,7 @@ function detectTrackersInPass(passData, targetHostname, rulesBlob) {
       }
     }
 
-    // 2. Check inline script init calls (e.g., gtag('config'), posthog.init(), fbq('init'))
+    // 2. Check inline script init calls against tracker scriptPatterns
     if (inlineText) {
       const lowerInline = inlineText.toLowerCase();
       for (const pat of tracker.scriptPatterns || []) {
@@ -1248,6 +1513,8 @@ function classifyCookies(cookies, targetProtocol, rulesBlob) {
     }
     if (!c.sameSite) {
       issues.push('missing-SameSite');
+    } else if (c.sameSite === 'Invalid' || !hasOwn(VALID_SAMESITE_MAP, String(c.sameSite).toLowerCase())) {
+      issues.push('invalid-SameSite');
     } else if (String(c.sameSite).toLowerCase() === 'none' && !c.secure) {
       issues.push('SameSite-None-without-Secure');
     }
@@ -1303,7 +1570,7 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
       cwe: [...rule.cwe],
       statutes: [...rule.statutes],
       remediation: rule.remediation,
-      route: targetInfo.url,
+      route: targetInfo.displayUrl || sanitizeDisplayUrl(targetInfo.url),
       message: sanitizeWebSnippet(message, 280),
       ...(details.fencedEvidence ? { fencedEvidence: details.fencedEvidence } : {}),
     });
@@ -1430,7 +1697,9 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
   const fetchedPages = pass3.fetchedPages || [];
 
   // Inspect ONLY sanitized/fenced policy text (neutralizing injection/wire-tags/secrets).
-  const combinedPolicyPlain = fetchedPages.map((p) => p.sanitizedText || '').join('\n');
+  const combinedPolicyPlain = fetchedPages
+    .map((p) => p._analysisText || p.sanitizedText || '')
+    .join('\n');
   const combinedPolicyLower = combinedPolicyPlain.toLowerCase();
   const fencedPolicySample = fetchedPages.length > 0 ? fetchedPages[0].fencedExcerpt : null;
 
@@ -1522,10 +1791,10 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
   const policyDrift = {
     policyPagesFetched: fetchedPages.map((p) => ({
       kind: p.kind,
-      url: p.url,
+      url: sanitizeDisplayUrl(p.url),
       status: p.status,
-      sanitizedText: p.sanitizedText,
       fencedExcerpt: p.fencedExcerpt,
+      fencedPreview: p.fencedPreview || p.fencedExcerpt,
     })),
     surfacesFound: {
       privacyPolicy: hasPrivacyLink,
@@ -1550,8 +1819,9 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
     },
     collector: collected.collector,
     target: {
-      url: targetInfo.url,
+      url: targetInfo.displayUrl || sanitizeDisplayUrl(targetInfo.url),
       origin: targetInfo.origin,
+      hostname: targetInfo.hostname,
       loopback: targetInfo.loopback,
       authSource: targetInfo.authSource,
     },
@@ -1628,7 +1898,8 @@ function buildCompactJsonSummary(fullResult, options = {}) {
       missingSurfaces: fullResult.policyDrift.missingSurfaces,
       fencedPolicyPreview:
         fullResult.policyDrift.policyPagesFetched.length > 0
-          ? fenceWebText(fullResult.policyDrift.policyPagesFetched[0].sanitizedText || '', 512)
+          ? fullResult.policyDrift.policyPagesFetched[0].fencedPreview ||
+            fullResult.policyDrift.policyPagesFetched[0].fencedExcerpt
           : null,
     },
     findings: fullResult.findings.map((f) => ({
@@ -1662,6 +1933,13 @@ function buildCompactJsonSummary(fullResult, options = {}) {
   return enforceOutputBudget(trimmed, maxBytes).payload;
 }
 
+function mapRedlineSeverityToTinFoil(severity) {
+  if (severity === 'BLOCK') return 'critical';
+  if (severity === 'FAIL') return 'high';
+  if (severity === 'WARN') return 'low';
+  return 'medium';
+}
+
 function buildSarifReport(fullResult, rulesBlob) {
   const sarifRules = (rulesBlob.rules || []).map((r) => ({
     id: r.id,
@@ -1676,13 +1954,15 @@ function buildSarifReport(fullResult, rulesBlob) {
       statutes: [...r.statutes],
       rubricIds: [...(r.statutoryMapping ? r.statutoryMapping.rubricIds : [])],
       lawControlIds: [...(r.statutoryMapping ? r.statutoryMapping.lawControlIds : [])],
-      severity: r.severity,
+      severity: mapRedlineSeverityToTinFoil(r.severity),
+      redlineSeverity: r.severity,
       framing: REQUIRED_FRAMING,
     },
   }));
 
   const sarifResults = (fullResult.findings || []).map((f) => {
-    const fingerprint = sha256Hex(`${f.ruleId}|${f.route}|${f.message}`).slice(0, 32);
+    const safeRoute = sanitizeDisplayUrl(f.route || fullResult.target.url);
+    const fingerprint = sha256Hex(`${f.ruleId}|${safeRoute}|${f.message}`).slice(0, 32);
     return {
       ruleId: f.ruleId,
       level: f.sarifLevel || (f.severity === 'BLOCK' ? 'error' : f.severity === 'FAIL' ? 'warning' : 'note'),
@@ -1693,7 +1973,7 @@ function buildSarifReport(fullResult, rulesBlob) {
         {
           physicalLocation: {
             artifactLocation: {
-              uri: f.route || fullResult.target.url,
+              uri: safeRoute,
             },
           },
         },
@@ -1703,10 +1983,11 @@ function buildSarifReport(fullResult, rulesBlob) {
       },
       properties: {
         framing: REQUIRED_FRAMING,
-        severity: f.severity,
+        severity: mapRedlineSeverityToTinFoil(f.severity),
+        redlineSeverity: f.severity,
         gate: f.gate,
         pass: f.pass,
-        route: f.route || fullResult.target.url,
+        route: safeRoute,
         verification: 'dast-confirmed',
         cwe: [...(f.cwe || [])],
         statutes: [...(f.statutes || [])],
@@ -1748,7 +2029,7 @@ function buildWebRedlineReview(fullResult) {
 
   return buildRedlineReview({
     id: 'RL-WEB-01',
-    scope: `web-privacy-scan:${fullResult.target.origin}`,
+    scope: `web-privacy-scan:${fullResult.target.hostname || 'target'}`,
     policyReport: {
       gate: fullResult.gates.policyMatchesCode,
       detectedSignals: fullResult.preConsentTrackers,
@@ -1926,39 +2207,55 @@ function parseCliArgs(argv = []) {
       opts.url = requireFlagValue(argv, i, a);
       i += 1;
     } else if (a.startsWith('--url=')) {
-      opts.url = a.slice('--url='.length).trim();
+      const val = a.slice('--url='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --url');
+      opts.url = val;
     } else if (a.startsWith('--target=')) {
-      opts.url = a.slice('--target='.length).trim();
+      const val = a.slice('--target='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --target');
+      opts.url = val;
     } else if (a === '--format') {
       opts.format = requireFlagValue(argv, i, '--format').toLowerCase();
       i += 1;
     } else if (a.startsWith('--format=')) {
-      opts.format = a.slice('--format='.length).trim().toLowerCase();
+      const val = a.slice('--format='.length).trim().toLowerCase();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --format');
+      opts.format = val;
     } else if (a === '--scope-file') {
       opts.scopeFile = requireFlagValue(argv, i, '--scope-file');
       i += 1;
     } else if (a.startsWith('--scope-file=')) {
-      opts.scopeFile = a.slice('--scope-file='.length).trim();
+      const val = a.slice('--scope-file='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --scope-file');
+      opts.scopeFile = val;
     } else if (a === '--out') {
       opts.out = requireFlagValue(argv, i, '--out');
       i += 1;
     } else if (a.startsWith('--out=')) {
-      opts.out = a.slice('--out='.length).trim();
+      const val = a.slice('--out='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --out');
+      opts.out = val;
     } else if (a === '--collector') {
       opts.collector = requireFlagValue(argv, i, '--collector').toLowerCase();
       i += 1;
     } else if (a.startsWith('--collector=')) {
-      opts.collector = a.slice('--collector='.length).trim().toLowerCase();
+      const val = a.slice('--collector='.length).trim().toLowerCase();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --collector');
+      opts.collector = val;
     } else if (a === '--timeout-ms') {
       opts.timeoutMs = normalizeTimeoutMs(requireFlagValue(argv, i, '--timeout-ms'));
       i += 1;
     } else if (a.startsWith('--timeout-ms=')) {
-      opts.timeoutMs = normalizeTimeoutMs(a.slice('--timeout-ms='.length).trim());
+      const val = a.slice('--timeout-ms='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --timeout-ms');
+      opts.timeoutMs = normalizeTimeoutMs(val);
     } else if (a === '--root') {
       opts.root = requireFlagValue(argv, i, '--root');
       i += 1;
     } else if (a.startsWith('--root=')) {
-      opts.root = a.slice('--root='.length).trim();
+      const val = a.slice('--root='.length).trim();
+      if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --root');
+      opts.root = val;
     } else if (!a.startsWith('-') && !opts.url) {
       opts.url = a;
     } else {
@@ -2118,7 +2415,9 @@ module.exports = {
   classifyIpAddress,
   isLoopbackHost,
   isBlockedMetadataHost,
+  verifyDnsRebindingGuard,
   validateTargetUrl,
+  sanitizeDisplayUrl,
   buildChromiumLaunchConfig,
   parseSetCookieHeaders,
   extractHtmlSignals,

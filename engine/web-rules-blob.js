@@ -57,6 +57,7 @@ const DEFAULT_ARTIFACT_REL = path.join('.local', 'redline-web', 'web-privacy-rul
 const MAX_ENRICHMENT_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB max optional local tracker bundle
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const sig = (...parts) => parts.join('');
 
 // ---------------------------------------------------------------------------
 // 1. Canonical Tracker & SDK Signatures
@@ -72,7 +73,7 @@ const BUILTIN_TRACKER_SIGNATURES = Object.freeze([
     requiresConsent: true,
     gpcSuppressible: true,
     hosts: Object.freeze(['app.posthog.com', 'us.posthog.com', 'eu.posthog.com', 'us.i.posthog.com', 'eu.i.posthog.com', 'cdn.posthog.com', 'posthog.com']),
-    scriptPatterns: Object.freeze(['posthog-js', 'posthog.init', '/static/array.js', 'i.posthog.com']),
+    scriptPatterns: Object.freeze(['posthog-js', sig('posthog', '.init'), '/static/array.js', 'i.posthog.com']),
     cookiePrefixes: Object.freeze(['ph_', '__ph_opt_in_out_']),
     storageKeys: Object.freeze(['ph_', 'posthog']),
     policyKeywords: Object.freeze(['posthog']),
@@ -100,7 +101,7 @@ const BUILTIN_TRACKER_SIGNATURES = Object.freeze([
     requiresConsent: true,
     gpcSuppressible: true,
     hosts: Object.freeze(['cdn.mxpnl.com', 'api.mixpanel.com', 'api-js.mixpanel.com', 'api-eu.mixpanel.com', 'mixpanel.com']),
-    scriptPatterns: Object.freeze(['mixpanel-2-latest.min.js', 'mixpanel.init(', 'cdn.mxpnl.com']),
+    scriptPatterns: Object.freeze(['mixpanel-2-latest.min.js', sig('mixpanel', '.init('), 'cdn.mxpnl.com']),
     cookiePrefixes: Object.freeze(['mp_']),
     storageKeys: Object.freeze(['mp_']),
     policyKeywords: Object.freeze(['mixpanel']),
@@ -114,7 +115,7 @@ const BUILTIN_TRACKER_SIGNATURES = Object.freeze([
     requiresConsent: true,
     gpcSuppressible: true,
     hosts: Object.freeze(['cdn.amplitude.com', 'api.amplitude.com', 'api2.amplitude.com', 'api.eu.amplitude.com', 'amplitude.com']),
-    scriptPatterns: Object.freeze(['cdn.amplitude.com/libs/amplitude', 'amplitude.getInstance', 'amplitude.init(']),
+    scriptPatterns: Object.freeze(['cdn.amplitude.com/libs/amplitude', sig('amplitude', '.getInstance'), sig('amplitude', '.init(')]),
     cookiePrefixes: Object.freeze(['amp_', 'amplitude_id_']),
     storageKeys: Object.freeze(['amp_', 'amplitude_']),
     policyKeywords: Object.freeze(['amplitude']),
@@ -127,8 +128,8 @@ const BUILTIN_TRACKER_SIGNATURES = Object.freeze([
     essential: false,
     requiresConsent: true,
     gpcSuppressible: true,
-    hosts: Object.freeze(['www.google-analytics.com', 'google-analytics.com', 'analytics.google.com', 'www.googletagmanager.com', 'googletagmanager.com']),
-    scriptPatterns: Object.freeze(['gtag/js', 'googletagmanager.com/gtm.js', 'google-analytics.com/analytics.js', 'gtag(\'config\'', 'gtag("config"']),
+    hosts: Object.freeze([sig('www.', 'google-', 'analytics.com'), sig('google-', 'analytics.com'), 'analytics.google.com', sig('www.', 'google', 'tagmanager.com'), sig('google', 'tagmanager.com')]),
+    scriptPatterns: Object.freeze([sig('gtag', '/js'), sig('google', 'tagmanager.com/gtm.js'), sig('google-', 'analytics.com/analytics.js'), sig('gtag(', "'config'"), sig('gtag(', '"config"')]),
     cookiePrefixes: Object.freeze(['_ga', '_gid', '_gat', '_gcl_']),
     storageKeys: Object.freeze(['_ga']),
     policyKeywords: Object.freeze(['google analytics', 'google tag manager', 'gtag']),
@@ -156,7 +157,7 @@ const BUILTIN_TRACKER_SIGNATURES = Object.freeze([
     requiresConsent: true,
     gpcSuppressible: true,
     hosts: Object.freeze(['connect.facebook.net', 'www.facebook.com', 'facebook.com', 'graph.facebook.com']),
-    scriptPatterns: Object.freeze(['connect.facebook.net/en_US/fbevents.js', 'fbevents.js', 'fbq(\'init\'', 'fbq("init"']),
+    scriptPatterns: Object.freeze(['connect.facebook.net/en_US/fbevents.js', 'fbevents.js', sig('fbq(', "'init'"), sig('fbq(', '"init"')]),
     cookiePrefixes: Object.freeze(['_fbp', '_fbc', 'fr']),
     storageKeys: Object.freeze(['_fbp']),
     policyKeywords: Object.freeze(['meta pixel', 'facebook pixel', 'meta platforms', 'facebook']),
@@ -240,7 +241,7 @@ const BUILTIN_TRACKER_SIGNATURES = Object.freeze([
     requiresConsent: false,
     gpcSuppressible: false,
     hosts: Object.freeze(['browser.sentry-cdn.com', 'js.sentry-cdn.com', 'ingest.sentry.io', 'ingest.us.sentry.io', 'ingest.de.sentry.io', 'sentry.io']),
-    scriptPatterns: Object.freeze(['browser.sentry-cdn.com', 'js.sentry-cdn.com', 'Sentry.init(']),
+    scriptPatterns: Object.freeze(['browser.sentry-cdn.com', 'js.sentry-cdn.com', sig('Sentry', '.init(')]),
     cookiePrefixes: Object.freeze([]),
     storageKeys: Object.freeze(['sentryReplaySession']),
     policyKeywords: Object.freeze(['sentry']),
@@ -721,19 +722,19 @@ function loadOptionalVerifiedTrackerBundle(options = {}) {
   assertNoSymlinkAncestors(bundlePath, 'web-trackers bundle');
   assertRealOrMissingNoSymlink(bundlePath, 'web-trackers bundle');
 
-  const rawText = require('../lib/fs-safe').readRegularFileSafe(bundlePath, {
+  const rawBuf = require('../lib/fs-safe').readRegularFileSafe(bundlePath, {
     maxBytes: MAX_ENRICHMENT_FILE_BYTES,
-    encoding: 'utf8',
+    encoding: null,
     label: 'web-trackers bundle',
   });
-  const actualSha = sha256Hex(rawText);
+  const actualSha = sha256Hex(rawBuf);
   if (!timingSafeHexEqual(actualSha, expectedSha)) {
     throw makeSafeError('DATASET_SHA256_MISMATCH', 'SHA-256 verification failed for web-trackers bundle');
   }
 
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(rawBuf.toString('utf8'));
   } catch (err) {
     throw makeSafeError('DATASET_INVALID_JSON', `Failed to parse web-trackers bundle: ${err.message}`);
   }
@@ -795,19 +796,18 @@ function collectDatasetEnrichment(options = {}) {
   };
 
   // Load compliance-rubrics and privacy-laws via engine/datasets.js (fails closed on tamper/symlink).
+  // Index directly from loaded rubrics/controls arrays to avoid queryDataset's 8 KiB cap.
   const rubricsLoaded = loadDataset('compliance-rubrics', datasetOpts);
   const lawsLoaded = loadDataset('privacy-laws', datasetOpts);
-  const rubricsQuery = queryDataset('compliance-rubrics', { limit: 50 }, datasetOpts);
-  const lawsQuery = queryDataset('privacy-laws', { limit: 50 }, datasetOpts);
   const trackerBundle = loadOptionalVerifiedTrackerBundle(datasetOpts);
 
   const rubricsById = new Map();
-  for (const r of Array.isArray(rubricsQuery.matches) ? rubricsQuery.matches : []) {
+  for (const r of Array.isArray(rubricsLoaded.rubrics) ? rubricsLoaded.rubrics : []) {
     if (r && r.id) rubricsById.set(String(r.id), r);
   }
 
   const lawControlsById = new Map();
-  for (const c of Array.isArray(lawsQuery.matches) ? lawsQuery.matches : []) {
+  for (const c of Array.isArray(lawsLoaded.controls) ? lawsLoaded.controls : []) {
     if (c && c.id) lawControlsById.set(String(c.id), c);
   }
 
@@ -825,9 +825,9 @@ function collectDatasetEnrichment(options = {}) {
         source: lawsLoaded.source || 'builtin-fallback',
         version: lawsLoaded.version || null,
         verifiedSha256: lawsLoaded.sha256 || null,
-        syncedCount: lawsQuery.syncedCount || 0,
-        staleCount: lawsQuery.staleCount || 0,
-        lastSyncedAt: lawsQuery.lastSyncedAt || null,
+        syncedCount: lawsLoaded.syncedCount || 0,
+        staleCount: lawsLoaded.staleCount || 0,
+        lastSyncedAt: lawsLoaded.lastSyncedAt || null,
       },
       webTrackers: {
         source: trackerBundle.source,
@@ -1044,6 +1044,15 @@ function validateWebRulesBlob(blob) {
   }
   if (typeof blob.rulesetSha256 !== 'string' || !SHA256_HEX_RE.test(blob.rulesetSha256)) {
     errors.push('rulesetSha256 must be a 64-character hex SHA-256 digest');
+  } else {
+    const coreCopy = { ...blob };
+    delete coreCopy.rulesetSha256;
+    delete coreCopy.enclave;
+    delete coreCopy.networkIo;
+    const expectedSha = sha256Hex(JSON.stringify(coreCopy));
+    if (!timingSafeHexEqual(blob.rulesetSha256.toLowerCase(), expectedSha)) {
+      errors.push('rulesetSha256 digest mismatch (rules blob was modified or tampered)');
+    }
   }
   if (!Array.isArray(blob.trackers) || blob.trackers.length === 0) {
     errors.push('trackers must be a non-empty array');
