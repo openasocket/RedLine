@@ -43,6 +43,7 @@ const {
 } = require('../hooks/ledger');
 const {
   MAX_FILE_BYTES,
+  evaluateSpdxExpression,
   scanPolicyCodeParity,
   scanRegulatoryAndPlatform,
   buildRedlineReview,
@@ -67,6 +68,11 @@ const {
   scrubValue,
   loadDataset,
 } = require('./datasets');
+const {
+  resolveEnclaveState,
+  lookupClearlyDefined,
+  lookupOsvAdvisories,
+} = require('./external-adapters');
 
 const MAX_OUTPUT_BYTES = Math.min(SPDX_MAX_OUTPUT_BYTES, MAX_QUERY_OUTPUT_BYTES, 8192);
 const MAX_DRIFT_SCAN_FILES = 2000;
@@ -1643,11 +1649,73 @@ function writeLegalAuditArtifact(absRoot, fullReport, options = {}) {
   return formatSafeReportedPath(absRoot, targetPath);
 }
 
+function buildSkippedExternalAdaptersState(requested, enclaveState) {
+  const reason = requested && enclaveState.enclave ? 'enclave-disabled' : (requested ? 'enclave-disabled' : 'offline-default');
+  return {
+    requested: Boolean(requested),
+    enabled: false,
+    skipped: true,
+    reason,
+    enclave: enclaveState,
+    clearlyDefined: {
+      skipped: true,
+      reason,
+      queried: 0,
+      resolved: 0,
+      results: [],
+    },
+    osv: {
+      skipped: true,
+      reason,
+      queried: 0,
+      totalAdvisories: 0,
+      results: [],
+    },
+  };
+}
+
+function selectUnknownSpdxPackages(spdxReport) {
+  if (!isPlainObject(spdxReport)) return [];
+  const unknownList = Array.isArray(spdxReport.unknown) ? spdxReport.unknown : [];
+  const depsList = Array.isArray(spdxReport.dependencies) ? spdxReport.dependencies : [];
+  const selected = [];
+  const seen = new Set();
+
+  const isAmbiguousExpr = (expr) => {
+    const s = String(expr || '').trim().toLowerCase();
+    return (
+      !s ||
+      s === 'noassertion' ||
+      s === 'none' ||
+      s === 'unknown' ||
+      s === '(missing)' ||
+      s === '(empty)' ||
+      s.startsWith('see license in') ||
+      s.startsWith('licenseref-')
+    );
+  };
+
+  const addCandidate = (dep) => {
+    if (!isPlainObject(dep) || dep.isRoot || !dep.name) return;
+    const key = `${String(dep.name).toLowerCase()}@${String(dep.version || '').toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    selected.push(dep);
+  };
+
+  for (const dep of unknownList) addCandidate(dep);
+  for (const dep of depsList) {
+    if (dep && (dep.status === 'unknown' || dep.verdict === 'UNKNOWN' || isAmbiguousExpr(dep.expression))) {
+      addCandidate(dep);
+    }
+  }
+  return selected;
+}
+
 function runLegalAudit(options = {}) {
   const opts = typeof options === 'string' ? { root: options } : (isPlainObject(options) ? options : {});
   const env = opts.env || process.env;
   const homeDir = opts.homeDir || null;
-  const enclave = isEnclaveMode(env, opts);
   const absRoot = path.resolve(opts.root || process.cwd());
 
   const rootStat = assertRealOrMissingNoSymlink(absRoot, 'scan root');
@@ -1657,6 +1725,13 @@ function runLegalAudit(options = {}) {
 
   // Read optional `.redline.json` compliance ledger without mutating any store.
   const ledger = readLedger(absRoot, env);
+  const enclaveState = resolveEnclaveState({
+    enclave: Boolean(opts.enclave) || isEnclaveMode(env, opts),
+    env,
+    root: absRoot,
+    ledger,
+  });
+  const enclave = enclaveState.enclave;
 
   // 1. Gate 2a: Transitive SPDX License & Compatibility Evaluation (`engine/spdx-compat.js`)
   const spdxReport = evaluateSpdxCompatibility({
@@ -1971,6 +2046,9 @@ function runLegalAudit(options = {}) {
 
   const counselAsks = buildCounselAsks(verdict, gates, deltas, rubricEnrichment.rubricControls);
 
+  const onlineRequested = Boolean(opts.online);
+  const externalAdapters = buildSkippedExternalAdaptersState(onlineRequested, enclaveState);
+
   const summary = {
     totalDeltas: deltas.length,
     blockCount,
@@ -1983,6 +2061,7 @@ function runLegalAudit(options = {}) {
     dataStores: staticDriftReport.dataStores.length,
     policyDocsFound: staticDriftReport.policyDocsFound.length,
     rubricSource: rubricEnrichment.source,
+    externalAdapters: externalAdapters.reason,
   };
 
   const fullReport = {
@@ -1991,8 +2070,10 @@ function runLegalAudit(options = {}) {
     verdict,
     risk,
     enclave,
+    online: onlineRequested && !enclave,
     gates,
     summary,
+    externalAdapters,
     rubricControls: rubricEnrichment.rubricControls,
     deltas,
     counselAsks,
@@ -2024,11 +2105,133 @@ function runLegalAudit(options = {}) {
   return fullReport;
 }
 
+async function runLegalAuditOnline(options = {}) {
+  const opts = typeof options === 'string' ? { root: options } : (isPlainObject(options) ? options : {});
+  const env = opts.env || process.env;
+  const absRoot = path.resolve(opts.root || process.cwd());
+
+  const fullReport = runLegalAudit({
+    ...opts,
+    online: Boolean(opts.online),
+    outPath: null,
+    saveArtifact: false,
+  });
+
+  const ledger = readLedger(absRoot, env);
+  const enclaveState = resolveEnclaveState({
+    enclave: Boolean(opts.enclave) || isEnclaveMode(env, opts),
+    env,
+    root: absRoot,
+    ledger,
+  });
+
+  if (opts.online && !enclaveState.enclave) {
+    const spdx = (fullReport.details && fullReport.details.spdx) || {};
+    const allDeps = Array.isArray(spdx.dependencies) ? spdx.dependencies : [];
+    const unknownDeps = selectUnknownSpdxPackages(spdx);
+    const effectivePolicy = opts.licensePolicy || (ledger && ledger.licensePolicy) || undefined;
+
+    const cdResult = await lookupClearlyDefined(unknownDeps, {
+      enclave: false,
+      env,
+      root: absRoot,
+      ledger,
+      fetchFn: opts.fetchFn,
+      timeoutMs: opts.timeoutMs,
+      baseUrl: opts.clearlyDefinedBaseUrl,
+      maxBytes: opts.externalMaxBytes,
+    });
+
+    if (Array.isArray(cdResult.results) && cdResult.results.length > 0) {
+      cdResult.results = cdResult.results.map((hit) => {
+        if (!hit || !hit.spdx) return hit;
+        const ev = evaluateSpdxExpression(hit.spdx, effectivePolicy);
+        return {
+          ...hit,
+          policyStatus: ev.status,
+        };
+      });
+    }
+
+    const osvResult = await lookupOsvAdvisories(
+      allDeps.filter((d) => d && !d.isRoot),
+      {
+        enclave: false,
+        env,
+        root: absRoot,
+        ledger,
+        fetchFn: opts.fetchFn,
+        timeoutMs: opts.timeoutMs,
+        baseUrl: opts.osvBaseUrl,
+        maxBytes: opts.externalMaxBytes,
+      }
+    );
+
+    fullReport.online = true;
+    fullReport.externalAdapters = {
+      requested: true,
+      enabled: true,
+      skipped: false,
+      reason: null,
+      enclave: enclaveState,
+      clearlyDefined: cdResult,
+      osv: osvResult,
+    };
+    fullReport.summary.externalAdapters = 'enabled';
+    fullReport.summary.clearlyDefinedResolved = cdResult.resolved || 0;
+    fullReport.summary.osvAdvisories = osvResult.totalAdvisories || 0;
+  } else {
+    fullReport.online = false;
+    fullReport.externalAdapters = buildSkippedExternalAdaptersState(Boolean(opts.online), enclaveState);
+    fullReport.summary.externalAdapters = fullReport.externalAdapters.reason;
+  }
+
+  fullReport.artifactPath = writeLegalAuditArtifact(absRoot, fullReport, {
+    outPath: opts.outPath,
+    saveArtifact: opts.saveArtifact,
+  });
+
+  return fullReport;
+}
+
 // ---------------------------------------------------------------------------
 // 7. Strict <= 8 KiB Compact JSON, Zero-Noise Digest & [REDLINE-REVIEW] Formats
 // ---------------------------------------------------------------------------
 
+function buildCompactExternalAdaptersView(ea) {
+  if (!isPlainObject(ea)) return null;
+  const cd = isPlainObject(ea.clearlyDefined) ? ea.clearlyDefined : {};
+  const osv = isPlainObject(ea.osv) ? ea.osv : {};
+  const cdResults = Array.isArray(cd.results) ? cd.results : [];
+  const osvResults = Array.isArray(osv.results) ? osv.results : [];
+
+  return {
+    requested: Boolean(ea.requested),
+    enabled: Boolean(ea.enabled),
+    skipped: Boolean(ea.skipped),
+    reason: ea.reason || null,
+    ...(ea.enclave && Array.isArray(ea.enclave.reasons) && ea.enclave.reasons.length > 0
+      ? { enclaveReasons: ea.enclave.reasons }
+      : {}),
+    clearlyDefined: {
+      skipped: Boolean(cd.skipped),
+      ...(cd.reason ? { reason: cd.reason } : {}),
+      queried: Number(cd.queried) || 0,
+      resolved: Number(cd.resolved) || 0,
+      ...(cdResults.length > 0 ? { results: cdResults } : {}),
+    },
+    osv: {
+      skipped: Boolean(osv.skipped),
+      ...(osv.reason ? { reason: osv.reason } : {}),
+      queried: Number(osv.queried) || 0,
+      totalAdvisories: Number(osv.totalAdvisories) || 0,
+      ...(osvResults.length > 0 ? { results: osvResults } : {}),
+    },
+  };
+}
+
 function buildCompactBaseView(report) {
+  const eaView = buildCompactExternalAdaptersView(report.externalAdapters);
   return {
     ok: report.ok !== false,
     framing: REQUIRED_FRAMING,
@@ -2043,6 +2246,7 @@ function buildCompactBaseView(report) {
         }
       : { policyMatchesCode: 'PASS', licenseClean: 'PASS', regulatoryReady: 'PASS' },
     summary: isPlainObject(report.summary) ? report.summary : {},
+    ...(eaView && eaView.requested ? { externalAdapters: eaView } : {}),
     rubricControls: Array.isArray(report.rubricControls)
       ? report.rubricControls.map((r) => ({
           id: r.id,
@@ -2101,7 +2305,7 @@ function formatCompactLegalAuditReport(report, maxBytes = MAX_OUTPUT_BYTES) {
   };
 
   // Progressive trimming order:
-  //   1. `counselAsks` -> 2. `rubricControls` -> 3. `deltas` (sorted BLOCK -> FAIL -> WARN so highest severity survives longest)
+  //   0. `externalAdapters` inline results -> 1. `counselAsks` -> 2. `rubricControls` -> 3. `deltas` (sorted BLOCK -> FAIL -> WARN so highest severity survives longest)
   const base = {
     ...scrubbed,
     truncated: true,
@@ -2109,6 +2313,21 @@ function formatCompactLegalAuditReport(report, maxBytes = MAX_OUTPUT_BYTES) {
     rubricControls: Array.isArray(scrubbed.rubricControls) ? [...scrubbed.rubricControls] : [],
     counselAsks: Array.isArray(scrubbed.counselAsks) ? [...scrubbed.counselAsks] : [],
   };
+
+  if (isPlainObject(base.externalAdapters)) {
+    const trimmedEa = {
+      ...base.externalAdapters,
+      clearlyDefined: isPlainObject(base.externalAdapters.clearlyDefined)
+        ? { ...base.externalAdapters.clearlyDefined, results: [] }
+        : { skipped: true },
+      osv: isPlainObject(base.externalAdapters.osv)
+        ? { ...base.externalAdapters.osv, results: [] }
+        : { skipped: true },
+    };
+    const eaFitted = tryFit({ ...base, externalAdapters: trimmedEa });
+    if (eaFitted) return eaFitted;
+    base.externalAdapters = trimmedEa;
+  }
 
   for (const field of ['counselAsks', 'rubricControls', 'deltas']) {
     const fitted = trimArrayField(base, field);
@@ -2270,6 +2489,7 @@ function parseCliArgs(argv = []) {
     root: process.cwd(),
     targetLicense: null,
     enclave: false,
+    online: false,
     includeTests: false,
     outPath: null,
     saveArtifact: false,
@@ -2288,6 +2508,8 @@ function parseCliArgs(argv = []) {
       opts.help = true;
     } else if (a === '--enclave') {
       opts.enclave = true;
+    } else if (a === '--online') {
+      opts.online = true;
     } else if (a === '--include-tests') {
       opts.includeTests = true;
     } else if (a === '--save-artifact') {
@@ -2358,6 +2580,7 @@ function printUsage() {
     '  --root <dir>                      Target repository root (default: cwd)',
     '  --target-license <spdx>           Outbound project license (e.g. MIT, Apache-2.0, proprietary)',
     '  --enclave                         Enforce zero-network offline mode across all extractors & datasets',
+    '  --online                          Opt-in read-only ClearlyDefined (unknown SPDX) & OSV.dev enrichment (disabled in enclave)',
     '  --include-tests                   Include test/fixture directories in source & asset scans',
     '  --out <path>                      Write full scrubbed JSON report atomically (symlink-safe)',
     '  --save-artifact                   Write full report & raw SBOM to .local/redline-audit/',
@@ -2369,7 +2592,7 @@ function printUsage() {
   ].join('\n'));
 }
 
-function main(argv = process.argv.slice(2)) {
+async function main(argv = process.argv.slice(2)) {
   let opts;
   try {
     opts = parseCliArgs(argv);
@@ -2387,17 +2610,21 @@ function main(argv = process.argv.slice(2)) {
   const cliMaxBytes = MAX_OUTPUT_BYTES - 1;
 
   try {
-    const fullReport = runLegalAudit({
+    const auditOpts = {
       root: opts.root,
       targetLicense: opts.targetLicense,
       enclave: opts.enclave || isEnclaveMode(process.env),
+      online: opts.online,
       includeTests: opts.includeTests,
       outPath: opts.outPath,
       saveArtifact: opts.saveArtifact,
       generateAttributionsPath: opts.generateAttributionsPath,
       useFoundry: opts.useFoundry,
       disableExternalTools: opts.disableExternalTools,
-    });
+    };
+    const fullReport = opts.online
+      ? await runLegalAuditOnline(auditOpts)
+      : runLegalAudit(auditOpts);
 
     if (opts.format === 'digest') {
       console.log(clampUtf8(formatLegalAuditDigest(fullReport), cliMaxBytes));
@@ -2443,7 +2670,11 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) {
-  main();
+  main().catch((err) => {
+    const cleanMsg = scrubString((err && err.message) || String(err), 200);
+    console.error(`[redline-legal-audit] LEGAL_AUDIT_ERROR: ${cleanMsg}`);
+    process.exit(1);
+  });
 }
 
 module.exports = {
@@ -2458,7 +2689,9 @@ module.exports = {
   extractDataStoresInFile,
   scanStaticCodePolicyDrift,
   enrichWithComplianceRubrics,
+  selectUnknownSpdxPackages,
   runLegalAudit,
+  runLegalAuditOnline,
   writeLegalAuditArtifact,
   formatCompactLegalAuditReport,
   formatLegalAuditDigest,
