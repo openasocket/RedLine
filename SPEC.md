@@ -38,7 +38,7 @@ RedLine/
 ├── AGENTS.md                           # Core persona ruleset (<= 110 lines, mirrored verbatim in skills/redline/SKILL.md)
 ├── CREW_PROTOCOL.md                    # 13-persona interop, §4.5 dynamic registry, wire envelopes, 3-tier memory & Crew Spark contract
 ├── INSTALL.md                          # Standalone & multi-harness installation guide across all 9 harnesses
-├── LICENSE                             # MIT License (RedLine contributors)
+├── LICENSE                             # GNU AGPL-3.0-only License
 ├── README.md                           # Dual-adaptive header, shared pitch, 3 Gates, skills & 9-harness install guide
 ├── SPEC.md                             # This technical specification
 ├── package.json                        # Zero-dependency Node >=18 manifest, bin: redline-sync, pi entry, strict files allowlist

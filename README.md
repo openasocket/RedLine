@@ -22,7 +22,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-v0.1.9-b91c1c?style=flat-square&labelColor=1c1917" alt="Version v0.1.9">
-  <img src="https://img.shields.io/badge/license-AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="MIT License">
+  <img src="https://img.shields.io/badge/license-AGPL--3.0-d97706?style=flat-square&labelColor=1c1917" alt="AGPL-3.0-only">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses-334155?style=flat-square&labelColor=1c1917" alt="9 Harnesses">
   <img src="https://img.shields.io/badge/deps-Zero%20Runtime%20Deps-0f766e?style=flat-square&labelColor=1c1917" alt="Zero Runtime Deps">
   <img src="https://img.shields.io/badge/tests-170%20Tests%20Passing-15803d?style=flat-square&labelColor=1c1917" alt="170 Tests Passing">
@@ -351,6 +351,6 @@ npm run assets                             # Rebuilds all 14 SVGs + procedural P
 
 ## Documentation, License & Crew Universe
 
-- **License:** [MIT License](LICENSE)
+- **License:** AGPL-3.0-only — see [LICENSE](./LICENSE). Commercial dual-licensing for proprietary or closed-source use is available via [thecrewis.here](https://thecrewis.here).
 - **Crew Universe:** [thecrewis.here](https://thecrewis.here) · [thecrewis.here/redline](https://thecrewis.here/redline)
 - **Core Specs & Guides:** [`AGENTS.md`](AGENTS.md) · [`INSTALL.md`](INSTALL.md) · [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md) · [`SPEC.md`](SPEC.md)
