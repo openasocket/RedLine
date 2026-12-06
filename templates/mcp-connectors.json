@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "persona": "redline",
+  "framing": "pre-flight-risk-readiness-not-legal-counsel",
+  "securityContract": "INV-16-zero-secret-readonly-mcp",
+  "enclavePolicy": "auto-disabled-in-enclave-and-regulated-compartments",
+  "connectors": [
+    {
+      "id": "clearlydefined-readonly",
+      "name": "ClearlyDefined Read-Only License Metadata",
+      "description": "Read-only SPDX declared/discovered license, attribution, and curation score lookup for unknown or ambiguous packages.",
+      "mode": "read-only",
+      "readOnly": true,
+      "authMode": "optional-env-var",
+      "requiredEnvVars": [],
+      "optionalEnvVars": [
+        "CLEARLYDEFINED_API_TOKEN"
+      ],
+      "enclaveAllowed": false,
+      "allowedHosts": [
+        "api.clearlydefined.io"
+      ],
+      "maxResponseBytes": 8192,
+      "fencingTag": "untrusted_external_human_data",
+      "toolAllowlist": [
+        "get_definition",
+        "search_definitions"
+      ],
+      "mutatingToolsAllowed": false,
+      "memoryWriteAuthority": "block-preferences-and-learned-skills",
+      "purpose": "license-spdx-enrichment"
+    },
+    {
+      "id": "osv-readonly",
+      "name": "OSV.dev Read-Only Vulnerability Advisories",
+      "description": "Read-only CVE, GHSA, and RUSTSEC advisory lookup for dependency manifests.",
+      "mode": "read-only",
+      "readOnly": true,
+      "authMode": "none",
+      "requiredEnvVars": [],
+      "optionalEnvVars": [],
+      "enclaveAllowed": false,
+      "allowedHosts": [
+        "api.osv.dev"
+      ],
+      "maxResponseBytes": 8192,
+      "fencingTag": "untrusted_external_human_data",
+      "toolAllowlist": [
+        "query_package",
+        "get_advisory"
+      ],
+      "mutatingToolsAllowed": false,
+      "memoryWriteAuthority": "block-preferences-and-learned-skills",
+      "purpose": "dependency-advisory-enrichment"
+    },
+    {
+      "id": "github-policy-readonly",
+      "name": "GitHub Read-Only Policy & PR Inspector",
+      "description": "Read-only inspection of repository policy documents, pull requests, and changed file lists for policy-vs-code parity checks.",
+      "mode": "read-only",
+      "readOnly": true,
+      "authMode": "env-var-only",
+      "requiredEnvVars": [
+        "GITHUB_TOKEN"
+      ],
+      "optionalEnvVars": [],
+      "enclaveAllowed": false,
+      "allowedHosts": [
+        "api.github.com"
+      ],
+      "maxResponseBytes": 16384,
+      "fencingTag": "untrusted_external_human_data",
+      "toolAllowlist": [
+        "get_file_contents",
+        "list_pull_requests",
+        "get_pull_request_files"
+      ],
+      "mutatingToolsAllowed": false,
+      "memoryWriteAuthority": "block-preferences-and-learned-skills",
+      "purpose": "policy-pr-parity-inspection"
+    },
+    {
+      "id": "stripe-compliance-readonly",
+      "name": "Stripe Read-Only Billing & Compliance Inspector",
+      "description": "Read-only inspection of Stripe products, prices, and account capabilities for billing, renewal, and Restricted Businesses parity checks.",
+      "mode": "read-only",
+      "readOnly": true,
+      "authMode": "env-var-only",
+      "requiredEnvVars": [
+        "STRIPE_READONLY_KEY"
+      ],
+      "optionalEnvVars": [],
+      "enclaveAllowed": false,
+      "allowedHosts": [
+        "api.stripe.com"
+      ],
+      "maxResponseBytes": 16384,
+      "fencingTag": "untrusted_external_human_data",
+      "toolAllowlist": [
+        "list_products",
+        "list_prices",
+        "get_account_capabilities"
+      ],
+      "mutatingToolsAllowed": false,
+      "memoryWriteAuthority": "block-preferences-and-learned-skills",
+      "purpose": "billing-renewal-parity-check"
+    }
+  ]
+}

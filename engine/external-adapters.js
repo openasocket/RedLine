@@ -31,12 +31,15 @@ const path = require('node:path');
 const {
   isPlainObject,
   makeSafeError,
+  readRegularFileSafe,
 } = require('../lib/fs-safe');
 const {
   REDLINE_FILE,
   REQUIRED_FRAMING,
   REGULATED_TIERS,
   findSensitiveMatch,
+  unescapeJsonText,
+  extractBase64DecodedStrings,
   sanitizeText,
   sanitizeSlug,
   readLedger,
@@ -1299,6 +1302,694 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
   return fitAdapterResultToBudget(envelope, 'results', maxBytes);
 }
 
+// ---------------------------------------------------------------------------
+// 7. Read-Only MCP Connector Template Validation (`INV-16`)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_MCP_TEMPLATES_PATH = path.join(__dirname, '..', 'templates', 'mcp-connectors.json');
+const MAX_MCP_TEMPLATE_FILE_BYTES = 64 * 1024;
+const MAX_MCP_CONNECTORS = 32;
+const SAFE_CONNECTOR_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const SAFE_TOOL_NAME_RE = /^[a-z][a-z0-9_.:-]{1,63}$/;
+const PUBLIC_HOSTNAME_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']));
+
+const FORBIDDEN_SECRET_FIELD_NAMES = Object.freeze(
+  new Set([
+    'env',
+    'headers',
+    'auth',
+    'authorization',
+    'credential',
+    'credentials',
+    'cookie',
+    'cookies',
+    'password',
+    'passwd',
+    'pwd',
+    'secret',
+    'token',
+    'apikey',
+    'api_key',
+    'api-key',
+    'secretkey',
+    'secret_key',
+    'secret-key',
+    'accesstoken',
+    'access_token',
+    'access-token',
+    'refreshtoken',
+    'refresh_token',
+    'refresh-token',
+    'authtoken',
+    'auth_token',
+    'auth-token',
+    'bearertoken',
+    'bearer_token',
+    'bearer-token',
+    'privatekey',
+    'private_key',
+    'private-key',
+    'clientsecret',
+    'client_secret',
+    'client-secret',
+    'sessiontoken',
+    'session_token',
+    'session-token',
+    'webhooksecret',
+    'webhook_secret',
+    'webhook-secret',
+  ])
+);
+
+const READONLY_TOOL_VERBS = Object.freeze(
+  new Set([
+    'get',
+    'list',
+    'search',
+    'query',
+    'read',
+    'fetch',
+    'lookup',
+    'describe',
+    'inspect',
+    'check',
+    'verify',
+    'show',
+    'head',
+    'stat',
+    'count',
+    'resolve',
+    'find',
+    'view',
+    'status',
+    'diff',
+    'compare',
+  ])
+);
+
+const MUTATING_TOOL_TOKENS = Object.freeze(
+  new Set([
+    'create',
+    'delete',
+    'del',
+    'remove',
+    'rm',
+    'destroy',
+    'drop',
+    'purge',
+    'erase',
+    'wipe',
+    'revoke',
+    'cancel',
+    'refund',
+    'charge',
+    'pay',
+    'transfer',
+    'payout',
+    'capture',
+    'void',
+    'update',
+    'upsert',
+    'edit',
+    'modify',
+    'mutate',
+    'patch',
+    'put',
+    'post',
+    'write',
+    'set',
+    'add',
+    'append',
+    'insert',
+    'push',
+    'commit',
+    'merge',
+    'rebase',
+    'close',
+    'reopen',
+    'approve',
+    'dismiss',
+    'comment',
+    'label',
+    'assign',
+    'unassign',
+    'lock',
+    'unlock',
+    'archive',
+    'unarchive',
+    'exec',
+    'execute',
+    'run',
+    'eval',
+    'shell',
+    'spawn',
+    'invoke',
+    'trigger',
+    'dispatch',
+    'deploy',
+    'publish',
+    'release',
+    'rotate',
+    'issue',
+    'mint',
+    'grant',
+    'sudo',
+    'admin',
+  ])
+);
+
+const MCP_EXTRA_SECRET_CHECKS = Object.freeze([
+  {
+    kind: 'test-or-vendor-token',
+    regex: /\b(?:sk|rk|pk)_test_[A-Za-z0-9]{16,}\b|\b(?:whsec|glpat|sbp|hf)_[A-Za-z0-9_-]{16,}\b|\bsq0(?:atp|csp)-[A-Za-z0-9_-]{16,}\b|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/,
+  },
+  {
+    kind: 'jwt-literal',
+    regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  },
+  {
+    kind: 'auth-header-literal',
+    regex: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/i,
+  },
+  {
+    kind: 'inline-secret-assignment',
+    regex: /\b(?:password|passwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|session[_-]?token|token|jwt|bearer|[A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD))\s*[:=]\s*["'`]?[^\s"'`,;]{8,}/,
+  },
+  {
+    kind: 'url-credentials',
+    regex: /\b[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i,
+  },
+]);
+
+function detectEmbeddedSecretInString(rawText) {
+  if (typeof rawText !== 'string' || !rawText) return null;
+
+  const inspectCandidate = (candidate, prefix = '') => {
+    const ledgerHit = findSensitiveMatch(candidate);
+    if (ledgerHit && (ledgerHit.kind === 'secret' || ledgerHit.kind === 'base64-secret')) {
+      return { kind: prefix ? `${prefix}${ledgerHit.kind}` : ledgerHit.kind };
+    }
+    for (const check of MCP_EXTRA_SECRET_CHECKS) {
+      if (check.regex.test(candidate)) {
+        return { kind: prefix ? `${prefix}${check.kind}` : check.kind };
+      }
+    }
+    return null;
+  };
+
+  const direct = inspectCandidate(rawText);
+  if (direct) return direct;
+
+  const unescaped = unescapeJsonText(rawText);
+  if (unescaped !== rawText) {
+    const escapedHit = inspectCandidate(unescaped, 'escaped-');
+    if (escapedHit) return escapedHit;
+  }
+
+  for (const source of unescaped !== rawText ? [rawText, unescaped] : [rawText]) {
+    for (const decoded of extractBase64DecodedStrings(source)) {
+      const b64Hit = inspectCandidate(decoded, 'base64-');
+      if (b64Hit) return b64Hit;
+    }
+  }
+
+  return null;
+}
+
+function validateMcpToolName(toolName) {
+  if (typeof toolName !== 'string' || !toolName.trim()) {
+    return { ok: false, reason: 'tool name must be a non-empty string' };
+  }
+  const trimmed = toolName.trim();
+  if (trimmed.includes('*') || trimmed.includes('?')) {
+    return { ok: false, reason: `wildcard tool scope "${scrubString(trimmed, 48)}" is prohibited` };
+  }
+  if (!SAFE_TOOL_NAME_RE.test(trimmed)) {
+    return { ok: false, reason: `tool name "${scrubString(trimmed, 48)}" contains disallowed characters` };
+  }
+
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/[_.:/-]+/)
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    return { ok: false, reason: 'tool name must contain valid tokens' };
+  }
+
+  for (const tok of tokens) {
+    if (MUTATING_TOOL_TOKENS.has(tok)) {
+      return {
+        ok: false,
+        reason: `mutating tool scope "${scrubString(trimmed, 48)}" (token "${tok}") is prohibited`,
+      };
+    }
+  }
+  if (!READONLY_TOOL_VERBS.has(tokens[0])) {
+    return {
+      ok: false,
+      reason: `tool scope "${scrubString(trimmed, 48)}" must begin with an approved read-only verb`,
+    };
+  }
+  return { ok: true };
+}
+
+function validateMcpAllowedHost(host) {
+  if (typeof host !== 'string' || !host.trim()) {
+    return { ok: false, reason: 'allowedHosts entry must be a non-empty hostname string' };
+  }
+  const normalized = host.trim().toLowerCase();
+  if (
+    normalized !== host ||
+    normalized.includes('://') ||
+    normalized.includes('/') ||
+    normalized.includes(':') ||
+    normalized.includes('@') ||
+    normalized.includes('*') ||
+    /[\x00-\x1f\x7f\s\\]/.test(normalized) ||
+    isDisallowedIpOrLocalHost(normalized) ||
+    !PUBLIC_HOSTNAME_RE.test(normalized)
+  ) {
+    return {
+      ok: false,
+      reason: `invalid or non-public hostname "${scrubString(normalized, 64)}" in allowedHosts`,
+    };
+  }
+  return { ok: true };
+}
+
+function scanMcpTemplateTree(node, nodePath, errors, seen = new WeakSet(), depth = 0) {
+  if (errors.length >= 64) return;
+  if (depth > MAX_JSON_DEPTH) {
+    errors.push({
+      code: 'MCP_TEMPLATE_DEPTH_EXCEEDED',
+      path: nodePath,
+      message: `Template nesting exceeds maximum depth (${MAX_JSON_DEPTH})`,
+    });
+    return;
+  }
+
+  if (typeof node === 'string') {
+    const secretHit = detectEmbeddedSecretInString(node);
+    if (secretHit) {
+      errors.push({
+        code: 'MCP_EMBEDDED_SECRET',
+        path: nodePath,
+        message: `Embedded secret literal (${secretHit.kind}) is prohibited by INV-16 at ${nodePath}`,
+      });
+      return;
+    }
+    const sensitive = findSensitiveMatch(node);
+    if (sensitive && (sensitive.kind === 'local-path' || sensitive.kind === 'internal-hostname')) {
+      errors.push({
+        code: 'MCP_SENSITIVE_LOCATION',
+        path: nodePath,
+        message: `Sensitive ${sensitive.kind} is prohibited in declarative MCP templates at ${nodePath}`,
+      });
+    }
+    return;
+  }
+
+  if (!node || typeof node !== 'object') return;
+  if (seen.has(node)) {
+    errors.push({
+      code: 'MCP_TEMPLATE_CIRCULAR',
+      path: nodePath,
+      message: `Circular reference detected at ${nodePath}`,
+    });
+    return;
+  }
+  seen.add(node);
+
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      scanMcpTemplateTree(node[i], `${nodePath}[${i}]`, errors, seen, depth + 1);
+    }
+    return;
+  }
+
+  for (const key of Object.getOwnPropertyNames(node)) {
+    const childPath = `${nodePath}.${key}`;
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+      errors.push({
+        code: 'MCP_FORBIDDEN_KEY',
+        path: childPath,
+        message: `Forbidden prototype key "${key}" rejected at ${childPath}`,
+      });
+      continue;
+    }
+    if (FORBIDDEN_SECRET_FIELD_NAMES.has(key.toLowerCase())) {
+      errors.push({
+        code: 'MCP_EMBEDDED_SECRET_FIELD',
+        path: childPath,
+        message: `Secret-bearing field "${scrubString(key, 48)}" is prohibited by INV-16 at ${childPath} (use env-var names in requiredEnvVars/optionalEnvVars only)`,
+      });
+    }
+    const keySecret = detectEmbeddedSecretInString(key);
+    if (keySecret) {
+      errors.push({
+        code: 'MCP_EMBEDDED_SECRET',
+        path: childPath,
+        message: `Embedded secret literal (${keySecret.kind}) in key name is prohibited by INV-16`,
+      });
+    }
+    scanMcpTemplateTree(node[key], childPath, errors, seen, depth + 1);
+  }
+}
+
+function validateMcpConnectorTemplates(input, options = {}) {
+  const opts = isPlainObject(options) ? options : {};
+  const errors = [];
+  let doc = null;
+  let sourcePath = null;
+
+  const buildResult = (connectorIds = []) => ({
+    ok: errors.length === 0,
+    framing: REQUIRED_FRAMING,
+    schemaVersion: doc && typeof doc.schemaVersion === 'number' ? doc.schemaVersion : null,
+    connectorCount: connectorIds.length,
+    connectors: connectorIds,
+    ...(sourcePath ? { templateFile: path.basename(sourcePath) } : {}),
+    errors: errors.slice(0, 32),
+  });
+
+  // Resolve whether caller passed a file path, an options bag, an in-memory template object, or nothing.
+  let templateObj = null;
+  if (input === undefined || input === null) {
+    sourcePath = typeof opts.templatePath === 'string'
+      ? opts.templatePath
+      : (typeof opts.filePath === 'string' ? opts.filePath : DEFAULT_MCP_TEMPLATES_PATH);
+  } else if (typeof input === 'string') {
+    sourcePath = input;
+  } else if (isPlainObject(input)) {
+    if (
+      !Object.prototype.hasOwnProperty.call(input, 'connectors') &&
+      (typeof input.templatePath === 'string' || typeof input.filePath === 'string')
+    ) {
+      sourcePath = input.templatePath || input.filePath;
+    } else if (
+      !Object.prototype.hasOwnProperty.call(input, 'connectors') &&
+      input.template !== undefined
+    ) {
+      templateObj = input.template;
+    } else {
+      templateObj = input;
+    }
+  } else {
+    errors.push({
+      code: 'MCP_TEMPLATE_INVALID_INPUT',
+      message: 'MCP connector template input must be a file path or plain JSON object',
+    });
+    return buildResult([]);
+  }
+
+  if (sourcePath !== null) {
+    let rawText;
+    try {
+      rawText = readRegularFileSafe(sourcePath, {
+        maxBytes: MAX_MCP_TEMPLATE_FILE_BYTES,
+        encoding: 'utf8',
+        label: 'mcp-connectors.json',
+      });
+    } catch (err) {
+      errors.push({
+        code: (err && err.code) || 'MCP_TEMPLATE_READ_ERROR',
+        message: scrubString((err && err.message) || 'Failed to read MCP connector templates file', 160),
+      });
+      return buildResult([]);
+    }
+
+    const rawSecretHit = detectEmbeddedSecretInString(rawText);
+    if (rawSecretHit) {
+      errors.push({
+        code: 'MCP_EMBEDDED_SECRET',
+        path: '$',
+        message: `Embedded secret literal (${rawSecretHit.kind}) detected in raw template file (INV-16)`,
+      });
+    }
+
+    try {
+      const parsed = JSON.parse(rawText);
+      assertJsonDepth(parsed, MAX_JSON_DEPTH);
+      doc = parsed;
+    } catch (err) {
+      errors.push({
+        code: 'MCP_TEMPLATE_PARSE_ERROR',
+        message: scrubString((err && err.message) || 'Invalid JSON in MCP connector templates', 160),
+      });
+      return buildResult([]);
+    }
+  } else {
+    doc = templateObj;
+  }
+
+  if (!isPlainObject(doc)) {
+    errors.push({
+      code: 'MCP_TEMPLATE_INVALID_ROOT',
+      message: 'MCP connector templates root must be a plain JSON object',
+    });
+    return buildResult([]);
+  }
+
+  // Deep scan entire object tree for INV-16 zero-secret compliance & prototype-pollution resistance.
+  scanMcpTemplateTree(doc, '$', errors);
+
+  if (doc.schemaVersion !== 1) {
+    errors.push({
+      code: 'MCP_SCHEMA_VERSION_INVALID',
+      path: '$.schemaVersion',
+      message: 'schemaVersion must strictly equal 1',
+    });
+  }
+  if (doc.framing !== REQUIRED_FRAMING) {
+    errors.push({
+      code: 'MCP_FRAMING_INVALID',
+      path: '$.framing',
+      message: `framing must strictly equal "${REQUIRED_FRAMING}"`,
+    });
+  }
+
+  if (!Array.isArray(doc.connectors) || doc.connectors.length === 0) {
+    errors.push({
+      code: 'MCP_CONNECTORS_MISSING',
+      path: '$.connectors',
+      message: 'connectors must be a non-empty array',
+    });
+    return buildResult([]);
+  }
+  if (doc.connectors.length > MAX_MCP_CONNECTORS) {
+    errors.push({
+      code: 'MCP_CONNECTORS_TOO_MANY',
+      path: '$.connectors',
+      message: `connectors exceeds maximum allowed count (${MAX_MCP_CONNECTORS})`,
+    });
+  }
+
+  const seenIds = new Set();
+  const connectorIds = [];
+
+  for (let i = 0; i < doc.connectors.length; i += 1) {
+    const conn = doc.connectors[i];
+    const basePath = `$.connectors[${i}]`;
+    if (!isPlainObject(conn)) {
+      errors.push({
+        code: 'MCP_CONNECTOR_INVALID',
+        path: basePath,
+        message: `Connector at ${basePath} must be a plain object`,
+      });
+      continue;
+    }
+
+    const connId = typeof conn.id === 'string' ? conn.id.trim() : '';
+    if (!connId || !SAFE_CONNECTOR_ID_RE.test(connId)) {
+      errors.push({
+        code: 'MCP_CONNECTOR_ID_INVALID',
+        path: `${basePath}.id`,
+        message: `Connector id at ${basePath} must match ${SAFE_CONNECTOR_ID_RE}`,
+      });
+    } else if (seenIds.has(connId)) {
+      errors.push({
+        code: 'MCP_CONNECTOR_ID_DUPLICATE',
+        connectorId: connId,
+        path: `${basePath}.id`,
+        message: `Duplicate connector id "${connId}"`,
+      });
+    } else {
+      seenIds.add(connId);
+      connectorIds.push(connId);
+    }
+
+    // Strict Enclave Gate: external MCP connectors MUST NOT be enabled inside enclaves.
+    if (conn.enclaveAllowed !== false) {
+      errors.push({
+        code: 'MCP_ENCLAVE_NOT_DISABLED',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.enclaveAllowed`,
+        message: `Connector "${connId || i}" must set enclaveAllowed: false`,
+      });
+    }
+
+    // Strict Read-Only Enforcement.
+    if (conn.readOnly !== true) {
+      errors.push({
+        code: 'MCP_NOT_READ_ONLY',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.readOnly`,
+        message: `Connector "${connId || i}" must set readOnly: true`,
+      });
+    }
+    if (conn.mode !== undefined && conn.mode !== 'read-only') {
+      errors.push({
+        code: 'MCP_MODE_NOT_READ_ONLY',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.mode`,
+        message: `Connector "${connId || i}" mode must be "read-only"`,
+      });
+    }
+    if (conn.mutatingToolsAllowed !== undefined && conn.mutatingToolsAllowed !== false) {
+      errors.push({
+        code: 'MCP_MUTATING_TOOLS_ENABLED',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.mutatingToolsAllowed`,
+        message: `Connector "${connId || i}" must set mutatingToolsAllowed: false`,
+      });
+    }
+
+    // Strict Context Budget & Untrusted Data Fencing.
+    if (
+      typeof conn.maxResponseBytes !== 'number' ||
+      !Number.isInteger(conn.maxResponseBytes) ||
+      conn.maxResponseBytes < 256 ||
+      conn.maxResponseBytes > HARD_MAX_FENCED_BYTES
+    ) {
+      errors.push({
+        code: 'MCP_MAX_RESPONSE_BYTES_INVALID',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.maxResponseBytes`,
+        message: `Connector "${connId || i}" maxResponseBytes must be an integer between 256 and ${HARD_MAX_FENCED_BYTES}`,
+      });
+    }
+    if (conn.fencingTag !== FENCE_TAG) {
+      errors.push({
+        code: 'MCP_FENCING_TAG_INVALID',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.fencingTag`,
+        message: `Connector "${connId || i}" fencingTag must strictly equal "${FENCE_TAG}"`,
+      });
+    }
+    if (
+      conn.memoryWriteAuthority !== undefined &&
+      conn.memoryWriteAuthority !== 'block-preferences-and-learned-skills'
+    ) {
+      errors.push({
+        code: 'MCP_MEMORY_AUTHORITY_INVALID',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.memoryWriteAuthority`,
+        message: `Connector "${connId || i}" memoryWriteAuthority must equal "block-preferences-and-learned-skills"`,
+      });
+    }
+
+    // INV-16: Validate env-var-name-only references (requiredEnvVars & optionalEnvVars).
+    for (const envField of ['requiredEnvVars', 'optionalEnvVars']) {
+      const list = conn[envField];
+      if (envField === 'requiredEnvVars' && !Array.isArray(list)) {
+        errors.push({
+          code: 'MCP_ENV_VARS_INVALID',
+          ...(connId ? { connectorId: connId } : {}),
+          path: `${basePath}.${envField}`,
+          message: `Connector "${connId || i}" ${envField} must be an array of env-var names`,
+        });
+        continue;
+      }
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) {
+        errors.push({
+          code: 'MCP_ENV_VARS_INVALID',
+          ...(connId ? { connectorId: connId } : {}),
+          path: `${basePath}.${envField}`,
+          message: `Connector "${connId || i}" ${envField} must be an array of env-var names`,
+        });
+        continue;
+      }
+      for (let j = 0; j < list.length; j += 1) {
+        const varName = list[j];
+        if (typeof varName !== 'string' || !ENV_VAR_NAME_RE.test(varName)) {
+          errors.push({
+            code: 'MCP_INVALID_ENV_VAR_NAME',
+            ...(connId ? { connectorId: connId } : {}),
+            path: `${basePath}.${envField}[${j}]`,
+            message: `Connector "${connId || i}" ${envField}[${j}] must be an UPPER_SNAKE_CASE env-var name only (no values or secrets)`,
+          });
+        }
+      }
+    }
+
+    // Validate strict read-only toolAllowlist (and reject any smuggled alias tool lists).
+    if (!Array.isArray(conn.toolAllowlist) || conn.toolAllowlist.length === 0) {
+      errors.push({
+        code: 'MCP_TOOL_ALLOWLIST_MISSING',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.toolAllowlist`,
+        message: `Connector "${connId || i}" must declare a non-empty read-only toolAllowlist`,
+      });
+    } else {
+      for (let j = 0; j < conn.toolAllowlist.length; j += 1) {
+        const check = validateMcpToolName(conn.toolAllowlist[j]);
+        if (!check.ok) {
+          errors.push({
+            code: 'MCP_MUTATING_TOOL_SCOPE',
+            ...(connId ? { connectorId: connId } : {}),
+            path: `${basePath}.toolAllowlist[${j}]`,
+            message: `Connector "${connId || i}": ${check.reason}`,
+          });
+        }
+      }
+    }
+
+    for (const aliasField of ['tools', 'allowedTools', 'toolScopes', 'scopes']) {
+      if (conn[aliasField] !== undefined) {
+        const aliasList = Array.isArray(conn[aliasField]) ? conn[aliasField] : [conn[aliasField]];
+        for (let j = 0; j < aliasList.length; j += 1) {
+          const check = validateMcpToolName(aliasList[j]);
+          if (!check.ok) {
+            errors.push({
+              code: 'MCP_MUTATING_TOOL_SCOPE',
+              ...(connId ? { connectorId: connId } : {}),
+              path: `${basePath}.${aliasField}[${j}]`,
+              message: `Connector "${connId || i}" (${aliasField}): ${check.reason}`,
+            });
+          }
+        }
+      }
+    }
+
+    // Validate public HTTPS host allowlist per connector.
+    if (!Array.isArray(conn.allowedHosts) || conn.allowedHosts.length === 0) {
+      errors.push({
+        code: 'MCP_ALLOWED_HOSTS_MISSING',
+        ...(connId ? { connectorId: connId } : {}),
+        path: `${basePath}.allowedHosts`,
+        message: `Connector "${connId || i}" must declare a non-empty allowedHosts array`,
+      });
+    } else {
+      for (let j = 0; j < conn.allowedHosts.length; j += 1) {
+        const hostCheck = validateMcpAllowedHost(conn.allowedHosts[j]);
+        if (!hostCheck.ok) {
+          errors.push({
+            code: 'MCP_INVALID_HOST',
+            ...(connId ? { connectorId: connId } : {}),
+            path: `${basePath}.allowedHosts[${j}]`,
+            message: `Connector "${connId || i}": ${hostCheck.reason}`,
+          });
+        }
+      }
+    }
+  }
+
+  return buildResult(connectorIds);
+}
+
 module.exports = {
   MAX_OUTPUT_BYTES,
   HARD_MAX_FENCED_BYTES,
@@ -1309,6 +2000,7 @@ module.exports = {
   ALLOWED_HOSTS,
   ALLOWED_HOST_SET,
   FENCE_TAG,
+  DEFAULT_MCP_TEMPLATES_PATH,
   resolveEnclaveState,
   assertAllowlistedUrl,
   sanitizeUntrustedText,
@@ -1317,4 +2009,5 @@ module.exports = {
   normalizeOsvQueryPackage,
   lookupClearlyDefined,
   lookupOsvAdvisories,
+  validateMcpConnectorTemplates,
 };
