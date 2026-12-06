@@ -444,7 +444,7 @@ const POLICY_SURFACE_RULES = Object.freeze({
       '\\bwithout\\s+any\\s+tracking\\b',
     ]),
     noCookiesPatterns: Object.freeze([
-      '\\b(?:no|zero|never\\s+use|do\\s+not\\s+use|don\'t\\s+use)\\s+(?:tracking\\s+|third[- ]?party\\s+)?cookies\\b',
+      '\\b(?:no|zero|never\\s+use|do\\s+not\\s+use|don\'t\\s+use)\\s+(?:(?:tracking|analytics|third[- ]?party)\\s+(?:or|and)\\s+|tracking\\s+|third[- ]?party\\s+)?cookies\\b',
       '\\bcookie[- ]?free\\b',
       '\\bzero\\s+cookies\\b',
     ]),

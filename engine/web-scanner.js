@@ -1581,6 +1581,16 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
 // 5. Output Emitters (Compact <= 8 KiB JSON, SARIF v2.1.0, [REDLINE-REVIEW])
 // ---------------------------------------------------------------------------
 
+function formatRelativeArtifactPath(artifactPath, root) {
+  if (!artifactPath) return null;
+  const resolved = path.resolve(artifactPath);
+  const absRoot = path.resolve(root || process.cwd());
+  if (resolved.startsWith(absRoot + path.sep)) {
+    return path.relative(absRoot, resolved).replace(/\\/g, '/');
+  }
+  return path.basename(resolved);
+}
+
 function buildCompactJsonSummary(fullResult, options = {}) {
   const maxBytes = Math.min(Number(options.maxBytes) || MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES);
   const base = {
@@ -1629,7 +1639,7 @@ function buildCompactJsonSummary(fullResult, options = {}) {
       message: sanitizeWebSnippet(f.message, 200),
     })),
     truncated: Boolean(options.truncated),
-    artifactPath: options.artifactPath ? scrubString(options.artifactPath, 240) : null,
+    artifactPath: options.artifactPath ? formatRelativeArtifactPath(options.artifactPath, options.root) : null,
   };
 
   if (Buffer.byteLength(JSON.stringify(base), 'utf8') <= maxBytes) {
@@ -1862,6 +1872,7 @@ async function runWebPrivacyScan(targetUrl, options = {}) {
 
   const compactSummary = buildCompactJsonSummary(fullResult, {
     artifactPath,
+    root: validationOpts.root,
     maxBytes: opts.maxBytes || MAX_OUTPUT_BYTES,
   });
 
@@ -2034,6 +2045,7 @@ async function main(argv = process.argv.slice(2)) {
         const saved = saveArtifactFile(result.sarif, { root: opts.root, outPath: opts.out, ext: 'sarif.json' });
         const pointer = buildCompactJsonSummary(result.fullResult, {
           artifactPath: saved,
+          root: opts.root,
           maxBytes: cliMaxBytes - 128,
         });
         const finalOut = enforceOutputBudget(
@@ -2051,6 +2063,7 @@ async function main(argv = process.argv.slice(2)) {
       const saved = saveArtifactFile(result.sarif, { root: opts.root, ext: 'sarif.json' });
       const pointer = buildCompactJsonSummary(result.fullResult, {
         artifactPath: saved,
+        root: opts.root,
         truncated: true,
         maxBytes: cliMaxBytes - 128,
       });
@@ -2067,6 +2080,7 @@ async function main(argv = process.argv.slice(2)) {
       const saved = saveArtifactFile(result.fullResult, { root: opts.root, outPath: opts.out, ext: 'json' });
       const updated = buildCompactJsonSummary(result.fullResult, {
         artifactPath: saved,
+        root: opts.root,
         maxBytes: cliMaxBytes,
       });
       console.log(JSON.stringify(updated));
