@@ -1771,7 +1771,7 @@ function runLegalAudit(options = {}) {
 
   // --- Gate 2: License-Clean ---
   for (const dep of spdxReport.blocked || []) {
-    const loc = `${dep.name}${dep.version ? '@' + dep.version : ''}`;
+    const loc = dep.version ? `${dep.name} (${dep.version})` : dep.name;
     pushDelta({
       severity: 'BLOCK',
       gate: 'licenseClean',
@@ -1782,7 +1782,7 @@ function runLegalAudit(options = {}) {
     });
   }
   for (const dep of spdxReport.reviewRequired || []) {
-    const loc = `${dep.name}${dep.version ? '@' + dep.version : ''}`;
+    const loc = dep.version ? `${dep.name} (${dep.version})` : dep.name;
     pushDelta({
       severity: 'WARN',
       gate: 'licenseClean',
@@ -1793,7 +1793,7 @@ function runLegalAudit(options = {}) {
     });
   }
   for (const dep of spdxReport.unknown || []) {
-    const loc = `${dep.name}${dep.version ? '@' + dep.version : ''}`;
+    const loc = dep.version ? `${dep.name} (${dep.version})` : dep.name;
     pushDelta({
       severity: 'WARN',
       gate: 'licenseClean',
