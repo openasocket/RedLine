@@ -11,7 +11,8 @@
   "pi": "./pi-extension/index.js",
   "bin": {
     "redline-sync": "./scripts/install-all.js",
-    "redline-install-tools": "./scripts/install-tools.js"
+    "redline-install-tools": "./scripts/install-tools.js",
+    "redline-audit": "./engine/legal-audit.js"
   },
   "files": [
     "AGENTS.md",
@@ -52,6 +53,7 @@
     "install:all": "node scripts/install-all.js",
     "check:tools": "node scripts/install-tools.js --check",
     "install:tools": "node scripts/install-tools.js",
+    "audit:legal": "node engine/legal-audit.js",
     "assets": "node scripts/build-assets.mjs"
   }
 }
