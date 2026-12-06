@@ -179,6 +179,21 @@ const VENDOR_AND_JWT_SECRET_RE = new RegExp(
 );
 const FENCED_ENVELOPE_RE =
   /^(<untrusted_external_human_data\s+source="[a-z0-9_-]+"\s+untrusted_data="true">)([\s\S]*)(<\/untrusted_external_human_data>)$/;
+const ANSI_ESCAPE_RE = new RegExp(
+  '\\x1b\\[[0-?]*[ -/]*[@-~]|' +
+    '\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|' +
+    '\\x1b[PX^_][\\s\\S]*?(?:\\x1b\\\\|$)|' +
+    '\\x1b[@-Z\\\\-_]|' +
+    '\\u009b[0-?]*[ -/]*[@-~]',
+  'g'
+);
+const BIDI_AND_INVISIBLE_RE =
+  /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\uFEFF\u{E0000}-\u{E007F}]/gu;
+const DISALLOWED_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
+const FENCE_TAG_ANGLE_RE = /<\s*\/?\s*untrusted_external_human_data\b[^>]*>?/gi;
+const FENCE_TAG_BARE_RE = /untrusted_external_human_data/gi;
+const WIRE_TAG_FULL_RE = /\[\s*(?:CREW|REDLINE)\s*[-_]\s*[A-Za-z0-9_-]+[^\]]*\]?/gi;
+const WIRE_TAG_PREFIX_RE = /\[\s*(?:CREW|REDLINE)\b/gi;
 
 const ALLOWED_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.allowedSpdx.map((s) => s.toLowerCase()));
 const REVIEW_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.reviewRequiredSpdx.map((s) => s.toLowerCase()));
@@ -474,7 +489,20 @@ function safeSlice(str, maxLen) {
 }
 
 function scrubPlainText(raw, maxLen) {
-  let out = sanitizeText(raw, Math.max(maxLen, 512));
+  let out = String(raw || '')
+    .replace(ANSI_ESCAPE_RE, ' ')
+    .replace(BIDI_AND_INVISIBLE_RE, '')
+    .replace(DISALLOWED_CTRL_RE, ' ');
+  for (let pass = 0; pass < 5; pass += 1) {
+    const prev = out;
+    out = out
+      .replace(FENCE_TAG_ANGLE_RE, '[neutralized-fence-tag]')
+      .replace(FENCE_TAG_BARE_RE, '[neutralized-fence-tag]')
+      .replace(WIRE_TAG_FULL_RE, '[neutralized-wire-tag]')
+      .replace(WIRE_TAG_PREFIX_RE, '(neutralized-wire-tag');
+    if (out === prev) break;
+  }
+  out = sanitizeText(out, Math.max(maxLen, 512));
   out = out.replace(VENDOR_AND_JWT_SECRET_RE, '[redacted]');
   out = out.replace(INLINE_SECRET_ASSIGN_RE, '$1[redacted]$3');
   out = out.replace(AUTH_HEADER_SPACE_RE, '$1[redacted]');
@@ -488,6 +516,11 @@ function scrubPlainText(raw, maxLen) {
       out = '[redacted]';
     }
   }
+  out = out
+    .replace(FENCE_TAG_ANGLE_RE, '[neutralized-fence-tag]')
+    .replace(FENCE_TAG_BARE_RE, '[neutralized-fence-tag]')
+    .replace(WIRE_TAG_FULL_RE, '[neutralized-wire-tag]')
+    .replace(WIRE_TAG_PREFIX_RE, '(neutralized-wire-tag');
   return safeSlice(out.replace(/\s{2,}/g, ' ').trim(), maxLen);
 }
 
@@ -1363,6 +1396,22 @@ function normalizePrivacyLawControl(raw, fallbackMeta = {}, index = 0) {
     : (PRIVACY_LAW_DOMAIN_SET.has(domainKey) ? domainKey : (fallbackMeta.domain || 'gdpr'));
 
   const id = scrubString(raw.id || `${String(fallbackMeta.id || domain).toUpperCase()}-${index + 1}`, 48);
+  const rawSummary = String(raw.summary || '');
+  let summary;
+  if (FENCED_ENVELOPE_RE.test(rawSummary)) {
+    summary = scrubString(rawSummary, 240);
+  } else {
+    const safeSrc = String(fallbackMeta.id || domain || 'privacy-laws')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'privacy-laws';
+    const openTag = `<untrusted_external_human_data source="${safeSrc}" untrusted_data="true">`;
+    const closeTag = '</untrusted_external_human_data>';
+    const innerMax = Math.max(0, 240 - openTag.length - closeTag.length);
+    const cleanInner = scrubPlainText(rawSummary, Math.max(innerMax, 16));
+    summary = `${openTag}${safeSlice(cleanInner, innerMax)}${closeTag}`;
+  }
   return {
     id,
     statute: scrubString(raw.statute || fallbackMeta.statute || domain.toUpperCase(), 96),
@@ -1373,7 +1422,7 @@ function normalizePrivacyLawControl(raw, fallbackMeta = {}, index = 0) {
     lastAmended: raw.lastAmended ? scrubString(raw.lastAmended, 32) : (fallbackMeta.lastAmended || null),
     technicalCheck: scrubString(raw.technicalCheck || '', 64),
     severity: normalizeSeverity(raw.severity),
-    summary: scrubString(raw.summary || '', 240),
+    summary,
   };
 }
 
@@ -1578,49 +1627,100 @@ function enforceOutputBudget(payload, maxBytes = MAX_QUERY_OUTPUT_BYTES) {
     return { payload: scrubbed, json, bytes: Buffer.byteLength(json, 'utf8') };
   }
 
-  // Progressively trim `results` array to the largest prefix that fits within `budget`.
-  if (Array.isArray(scrubbed.results)) {
-    const originalTotal = typeof scrubbed.totalMatches === 'number'
-      ? Math.max(scrubbed.totalMatches, scrubbed.results.length)
-      : scrubbed.results.length;
+  const tryFit = (candidate) => {
+    const candidateJson = JSON.stringify(candidate);
+    const bytes = Buffer.byteLength(candidateJson, 'utf8');
+    return bytes <= budget ? { payload: candidate, json: candidateJson, bytes } : null;
+  };
 
+  const binaryTrimArrayField = (targetObj, fieldName, extraPatchFn = null) => {
+    const arr = Array.isArray(targetObj[fieldName]) ? targetObj[fieldName] : null;
+    if (!arr) return null;
     let lo = 0;
-    let hi = scrubbed.results.length;
+    let hi = arr.length;
     let best = null;
-
     while (lo <= hi) {
       const mid = Math.floor((lo + hi) / 2);
+      const extra = typeof extraPatchFn === 'function' ? extraPatchFn(mid, arr.length) : {};
       const candidate = {
-        ...scrubbed,
-        totalMatches: originalTotal,
-        returnedCount: mid,
+        ...targetObj,
+        ...extra,
         truncated: true,
-        results: scrubbed.results.slice(0, mid),
+        [fieldName]: arr.slice(0, mid),
       };
-      const candidateJson = JSON.stringify(candidate);
-      if (Buffer.byteLength(candidateJson, 'utf8') <= budget) {
-        best = { payload: candidate, json: candidateJson, bytes: Buffer.byteLength(candidateJson, 'utf8') };
+      const fitted = tryFit(candidate);
+      if (fitted) {
+        best = fitted;
         lo = mid + 1;
       } else {
         hi = mid - 1;
       }
     }
+    return best;
+  };
 
+  // Progressively trim `results` array (and `errors` for sync) to the largest prefix that fits within `budget`.
+  if (Array.isArray(scrubbed.results)) {
+    let working = { ...scrubbed };
+    if (Array.isArray(working.errors) && working.errors.length > 0) {
+      const errFitted = binaryTrimArrayField(working, 'errors');
+      if (errFitted) return errFitted;
+      working = { ...working, errors: [], truncated: true };
+    }
+    const originalTotal = typeof working.totalMatches === 'number'
+      ? Math.max(working.totalMatches, working.results.length)
+      : working.results.length;
+    const resFitted = binaryTrimArrayField(working, 'results', (mid) => ({
+      totalMatches: originalTotal,
+      returnedCount: mid,
+    }));
+    if (resFitted) return resFitted;
+  }
+
+  // Progressively trim `diff` collections (`changed` -> `removed` -> `added`).
+  if (Array.isArray(scrubbed.added) || Array.isArray(scrubbed.removed) || Array.isArray(scrubbed.changed)) {
+    let working = { ...scrubbed, truncated: true };
+    for (const field of ['changed', 'removed', 'added']) {
+      if (!Array.isArray(working[field])) continue;
+      const fitted = binaryTrimArrayField(working, field);
+      if (fitted) return fitted;
+      working = { ...working, [field]: [] };
+    }
+  }
+
+  // Progressively trim `laws` object map keys for `status` envelopes.
+  if (isPlainObject(scrubbed.laws)) {
+    const keys = Object.keys(scrubbed.laws);
+    let lo = 0;
+    let hi = keys.length;
+    let best = null;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const partialLaws = {};
+      for (let i = 0; i < mid; i += 1) {
+        partialLaws[keys[i]] = scrubbed.laws[keys[i]];
+      }
+      const fitted = tryFit({ ...scrubbed, laws: partialLaws, truncated: true });
+      if (fitted) {
+        best = fitted;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
     if (best) return best;
   }
 
-  // Guaranteed minimal under-budget fallback envelope (preserving error state & strict UTF-8 byte cap).
+  // Guaranteed minimal under-budget fallback envelope (preserving error & command/staleness metadata).
   const isFailure = scrubbed.ok === false;
   const minimal = {
     ok: !isFailure,
     framing: FRAMING,
+    ...(typeof scrubbed.command === 'string' ? { command: clampUtf8(scrubbed.command, 24) } : {}),
     dataset: typeof scrubbed.dataset === 'string' ? clampUtf8(scrubbed.dataset, 48) : null,
-    source: clampUtf8(
-      typeof scrubbed.source === 'string' && scrubbed.source
-        ? scrubbed.source
-        : (isFailure ? 'failed-closed' : 'builtin-fallback'),
-      32
-    ),
+    ...(typeof scrubbed.source === 'string' && scrubbed.source
+      ? { source: clampUtf8(scrubbed.source, 32) }
+      : (!scrubbed.command ? { source: isFailure ? 'failed-closed' : 'builtin-fallback' } : {})),
     status: clampUtf8(
       typeof scrubbed.status === 'string' && scrubbed.status
         ? scrubbed.status
@@ -1629,15 +1729,25 @@ function enforceOutputBudget(payload, maxBytes = MAX_QUERY_OUTPUT_BYTES) {
     ),
     enclave: scrubbed.enclave !== false,
     truncated: true,
+    ...(typeof scrubbed.lastSyncedAt === 'string' || scrubbed.lastSyncedAt === null
+      ? { lastSyncedAt: scrubbed.lastSyncedAt ? clampUtf8(scrubbed.lastSyncedAt, 48) : null }
+      : {}),
+    ...(typeof scrubbed.stale === 'boolean' ? { stale: scrubbed.stale } : {}),
+    ...(typeof scrubbed.maxAgeDays === 'number' ? { maxAgeDays: scrubbed.maxAgeDays } : {}),
+    ...(typeof scrubbed.hasChanges === 'boolean' ? { hasChanges: scrubbed.hasChanges } : {}),
     ...(isFailure && typeof scrubbed.errorCode === 'string'
       ? { errorCode: clampUtf8(scrubbed.errorCode, 40) }
       : {}),
     ...(isFailure && typeof scrubbed.error === 'string'
       ? { error: clampUtf8(scrubbed.error, 96) }
       : {}),
-    totalMatches: typeof scrubbed.totalMatches === 'number' ? scrubbed.totalMatches : 0,
-    returnedCount: 0,
-    results: [],
+    ...(Array.isArray(scrubbed.results)
+      ? {
+          totalMatches: typeof scrubbed.totalMatches === 'number' ? scrubbed.totalMatches : 0,
+          returnedCount: 0,
+          results: [],
+        }
+      : {}),
   };
   let minJson = JSON.stringify(minimal);
   if (Buffer.byteLength(minJson, 'utf8') > budget) {

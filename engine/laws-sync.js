@@ -557,9 +557,10 @@ const OFFICIAL_LAW_SOURCES = Object.freeze({
 });
 
 const OFFICIAL_LAW_IDS = Object.freeze(Object.keys(OFFICIAL_LAW_SOURCES));
-const ALLOWED_LAW_HOSTS = Object.freeze(
-  new Set(Object.values(OFFICIAL_LAW_SOURCES).map((src) => src.host.toLowerCase()))
+const _ALLOWED_LAW_HOSTS_INTERNAL = new Set(
+  Object.values(OFFICIAL_LAW_SOURCES).map((src) => src.host.toLowerCase())
 );
+const ALLOWED_LAW_HOSTS = Object.freeze(Array.from(_ALLOWED_LAW_HOSTS_INTERNAL));
 
 const LAW_DOMAIN_ALIASES = Object.freeze({
   gdpr: 'gdpr',
@@ -717,7 +718,7 @@ function assertAllowlistedLawUrl(rawUrl, expectedHost = null) {
   if (!host || host.endsWith('.') || isDisallowedIpOrLocalHost(host)) {
     throw makeSafeError('LAWS_URL_REJECTED', 'Local, private, IP-literal, or invalid host rejected');
   }
-  if (!ALLOWED_LAW_HOSTS.has(host)) {
+  if (!_ALLOWED_LAW_HOSTS_INTERNAL.has(host)) {
     throw makeSafeError(
       'LAWS_HOST_NOT_ALLOWLISTED',
       `Host "${scrubString(host, 64)}" is not on the official RedLine privacy-law host allowlist`
@@ -1112,8 +1113,8 @@ function buildCompiledControl(sourceSpec, rawControl, dates, idx) {
 
   return {
     id,
-    statute: sanitizeLawField(rawControl.statute || sourceSpec.shortStatute, 96),
-    jurisdiction: sanitizeLawField(rawControl.jurisdiction || sourceSpec.jurisdiction, 48),
+    statute: sanitizeLawField(sourceSpec.shortStatute, 96),
+    jurisdiction: sanitizeLawField(sourceSpec.jurisdiction, 48),
     domain: sourceSpec.domain,
     article,
     effectiveDate,
@@ -1357,7 +1358,8 @@ function parseEurLexPayload(sourceSpec, rawText) {
 
       const tailWindow = rawText.slice(m.index + m[0].length, m.index + m[0].length + 1200);
       const nextSubMatch = tailWindow.match(/<(?:p|div)\b[^>]*class="[^"]*(?:oj-sti-art|sti-art)[^"]*"[^>]*>([\s\S]*?)<\/(?:p|div)>/i);
-      const nextPMatch = tailWindow.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
+      const afterSub = nextSubMatch ? tailWindow.slice(nextSubMatch.index + nextSubMatch[0].length) : tailWindow;
+      const nextPMatch = afterSub.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
       const subText = stripMarkupToPlainText((nextSubMatch && nextSubMatch[1]) || '');
       const bodyText = stripMarkupToPlainText((nextPMatch && nextPMatch[1]) || '');
       const summaryText = [subText, bodyText].filter(Boolean).join(' — ') || heading;
@@ -1698,12 +1700,41 @@ function loadVerifiedPrivacyLawsStore(options = {}) {
     }
 
     const controlsRel = assertSafeRelativePath(meta.controlsPath, `${safeLawId} controlsPath`);
+    if (!controlsRel.startsWith(`${safeLawId}/`)) {
+      throw makeSafeError('DATASET_PATH_TRAVERSAL', `controlsPath "${controlsRel}" escapes law namespace ${safeLawId}`);
+    }
     const controlsVerified =
       verifiedByRel.get(controlsRel) ||
       verifyFileSha256OnDisk(lawsRoot, controlsRel, meta.controlsSha256, `${DATASET_ID}/${controlsRel}`);
 
     if (!timingSafeHexEqual(controlsVerified.sha256, meta.controlsSha256)) {
       throw makeSafeError('DATASET_SHA256_MISMATCH', `SHA-256 mismatch between root manifest and controls for ${safeLawId}`);
+    }
+
+    let rawRel = null;
+    let rawSha256 = null;
+    if (meta.rawPath) {
+      rawRel = assertSafeRelativePath(meta.rawPath, `${safeLawId} rawPath`);
+      if (!rawRel.startsWith(`${safeLawId}/`)) {
+        throw makeSafeError('DATASET_PATH_TRAVERSAL', `rawPath "${rawRel}" escapes law namespace ${safeLawId}`);
+      }
+      const rawVerified =
+        verifiedByRel.get(rawRel) ||
+        verifyFileSha256OnDisk(lawsRoot, rawRel, meta.rawSha256, `${DATASET_ID}/${rawRel}`);
+      if (!timingSafeHexEqual(rawVerified.sha256, meta.rawSha256)) {
+        throw makeSafeError('DATASET_SHA256_MISMATCH', `SHA-256 mismatch between root manifest and raw artifact for ${safeLawId}`);
+      }
+      rawSha256 = rawVerified.sha256;
+    }
+
+    const versionChecksums = {};
+    if (isPlainObject(meta.versionChecksums)) {
+      for (const [verKey, verSha] of Object.entries(meta.versionChecksums)) {
+        const cleanVer = validateVersionString(verKey);
+        if (cleanVer && SHA256_HEX_RE.test(String(verSha || '').trim())) {
+          versionChecksums[cleanVer] = String(verSha).trim().toLowerCase();
+        }
+      }
     }
 
     let controlsDoc = null;
@@ -1723,6 +1754,7 @@ function loadVerifiedPrivacyLawsStore(options = {}) {
     }
 
     const lawVersion = validateVersionString(meta.version) || rootVersion || 'unversioned';
+    versionChecksums[lawVersion] = controlsVerified.sha256;
     lawsMap[safeLawId] = {
       id: safeLawId,
       statute: scrubString(meta.statute || OFFICIAL_LAW_SOURCES[safeLawId].statute, 120),
@@ -1730,13 +1762,14 @@ function loadVerifiedPrivacyLawsStore(options = {}) {
       domain: scrubString(meta.domain || OFFICIAL_LAW_SOURCES[safeLawId].domain, 48),
       version: lawVersion,
       previousVersion: meta.previousVersion ? validateVersionString(meta.previousVersion) : null,
+      versionChecksums,
       syncedAt: typeof meta.syncedAt === 'string' ? scrubString(meta.syncedAt, 48) : null,
       effectiveDate: normalizeIsoDate(meta.effectiveDate, OFFICIAL_LAW_SOURCES[safeLawId].effectiveDate),
       lastAmended: normalizeIsoDate(meta.lastAmended, OFFICIAL_LAW_SOURCES[safeLawId].defaultLastAmended),
       controlsPath: controlsRel,
       controlsSha256: controlsVerified.sha256,
-      rawPath: meta.rawPath ? assertSafeRelativePath(meta.rawPath, `${safeLawId} rawPath`) : null,
-      rawSha256: typeof meta.rawSha256 === 'string' ? meta.rawSha256 : null,
+      rawPath: rawRel,
+      rawSha256,
       controlCount: controlsDoc
         ? controlsDoc.controls.length
         : (Number.isFinite(Number(meta.controlCount)) ? Number(meta.controlCount) : 0),
@@ -1931,8 +1964,19 @@ async function syncPrivacyLaws(options = {}) {
     requestedIds = [...OFFICIAL_LAW_IDS];
   }
 
-  // 3. Validate destination root has no symlink ancestors / symlinks.
+  // 3. Validate destination root and optional local mirror directory once up front.
   const { lawsRoot } = resolvePrivacyLawsRoot(env, homeDir);
+  if (sourceDir) {
+    const absSourceDir = path.resolve(sourceDir);
+    assertNoSymlinkAncestors(absSourceDir, 'source-dir');
+    const dirStat = assertRealOrMissingNoSymlink(absSourceDir, 'source-dir');
+    if (!dirStat) {
+      throw makeSafeError('LAWS_SOURCE_DIR_MISSING', 'Local mirror --source-dir does not exist');
+    }
+    if (!dirStat.isDirectory()) {
+      throw makeSafeError('NOT_A_DIRECTORY', 'Local mirror --source-dir must be a directory');
+    }
+  }
 
   // Load any existing verified laws so partial syncs preserve previously verified bundles.
   let existingLaws = {};
@@ -1964,9 +2008,8 @@ async function syncPrivacyLaws(options = {}) {
         originKind = 'local-mirror';
       } else {
         const targetUrl = hasOwn(urlOverrides, lawId) ? String(urlOverrides[lawId]) : spec.url;
-        const expectedHost = hasOwn(urlOverrides, lawId) ? null : spec.host;
         const fetched = await fetchAllowlistedLawFeed(targetUrl, {
-          expectedHost,
+          expectedHost: spec.host,
           fetchFn: opts.fetchFn,
           timeoutMs: opts.timeoutMs,
           maxResponseBytes: opts.maxResponseBytes,
@@ -2025,6 +2068,16 @@ async function syncPrivacyLaws(options = {}) {
           ? existingLaws[spec.id].version
           : (existingLaws[spec.id] ? existingLaws[spec.id].previousVersion || null : null);
 
+      const mergedVersionChecksums = {
+        ...(existingLaws[spec.id] && isPlainObject(existingLaws[spec.id].versionChecksums)
+          ? existingLaws[spec.id].versionChecksums
+          : {}),
+        ...(existingLaws[spec.id] && existingLaws[spec.id].version && existingLaws[spec.id].controlsSha256
+          ? { [existingLaws[spec.id].version]: existingLaws[spec.id].controlsSha256 }
+          : {}),
+        [version]: controlsSha256,
+      };
+
       const perLawPointer = {
         schemaVersion: 1,
         dataset: DATASET_ID,
@@ -2034,6 +2087,7 @@ async function syncPrivacyLaws(options = {}) {
         domain: spec.domain,
         version,
         ...(prevVersion ? { previousVersion: prevVersion } : {}),
+        versionChecksums: mergedVersionChecksums,
         syncedAt: nowIso,
         effectiveDate: compiled.effectiveDate,
         lastAmended: compiled.lastAmended,
@@ -2056,6 +2110,7 @@ async function syncPrivacyLaws(options = {}) {
         domain: spec.domain,
         version,
         ...(prevVersion ? { previousVersion: prevVersion } : {}),
+        versionChecksums: mergedVersionChecksums,
         syncedAt: nowIso,
         effectiveDate: compiled.effectiveDate,
         lastAmended: compiled.lastAmended,
@@ -2098,6 +2153,7 @@ async function syncPrivacyLaws(options = {}) {
         domain: m.domain,
         version: m.version,
         ...(m.previousVersion ? { previousVersion: m.previousVersion } : {}),
+        ...(isPlainObject(m.versionChecksums) ? { versionChecksums: m.versionChecksums } : {}),
         syncedAt: m.syncedAt,
         effectiveDate: m.effectiveDate,
         lastAmended: m.lastAmended,
@@ -2367,23 +2423,30 @@ function queryPrivacyLaws(queryOpts = {}, options = {}) {
   return enforceOutputBudget(payload, opts.maxBytes || MAX_OUTPUT_BYTES).payload;
 }
 
-function readControlsVersionSafe(lawsRoot, lawId, version) {
+function readControlsVersionSafe(lawsRoot, lawId, version, expectedSha256) {
   const safeVer = validateVersionString(version);
   if (!safeVer) {
     throw makeSafeError('CLI_INVALID_ARGS', `Invalid version for ${lawId}`);
   }
-  const rel = `${lawId}/${safeVer}/controls.json`;
-  const contained = assertContainedPath(lawsRoot, rel, `${DATASET_ID}/${rel}`);
-  const st = assertRealOrMissingNoSymlink(contained.absPath, `${DATASET_ID}/${rel}`);
-  if (!st || !st.isFile()) {
-    throw makeSafeError('DATASET_FILE_MISSING', `Version "${safeVer}" controls.json not found for ${lawId}`);
+  if (!SHA256_HEX_RE.test(String(expectedSha256 || '').trim())) {
+    throw makeSafeError(
+      'DATASET_INVALID_CHECKSUM',
+      `Missing verified SHA-256 checksum for ${lawId}@${safeVer}; refusing unverified diff read`
+    );
   }
-  const doc = readJsonObjectSafe(contained.absPath, {
-    maxBytes: MAX_DATASET_FILE_BYTES,
-    label: `${DATASET_ID}/${rel}`,
-  });
-  assertJsonDepth(doc, MAX_JSON_DEPTH);
-  if (!Array.isArray(doc.controls)) {
+  const rel = `${lawId}/${safeVer}/controls.json`;
+  const verified = verifyFileSha256OnDisk(lawsRoot, rel, expectedSha256, `${DATASET_ID}/${rel}`);
+  let doc;
+  try {
+    doc = JSON.parse(verified.buffer.toString('utf8'));
+    assertJsonDepth(doc, MAX_JSON_DEPTH);
+  } catch (err) {
+    throw makeSafeError(
+      'DATASET_PARSE_ERROR',
+      `Invalid controls.json for ${lawId}@${safeVer}: ${scrubString(err.message, 120)}`
+    );
+  }
+  if (!isPlainObject(doc) || !Array.isArray(doc.controls)) {
     throw makeSafeError('DATASET_PARSE_ERROR', `Malformed controls.json for ${lawId}@${safeVer}`);
   }
   return doc;
@@ -2437,8 +2500,12 @@ function diffPrivacyLaws(diffOpts = {}, options = {}) {
     return enforceOutputBudget(payload, opts.maxBytes || MAX_OUTPUT_BYTES).payload;
   }
 
-  const fromDoc = readControlsVersionSafe(store.lawsRoot, lawId, fromVersion);
-  const toDoc = readControlsVersionSafe(store.lawsRoot, lawId, toVersion);
+  const checksumMap = isPlainObject(currentMeta.versionChecksums) ? currentMeta.versionChecksums : {};
+  const fromSha = fromVersion === currentMeta.version ? currentMeta.controlsSha256 : checksumMap[fromVersion];
+  const toSha = toVersion === currentMeta.version ? currentMeta.controlsSha256 : checksumMap[toVersion];
+
+  const fromDoc = readControlsVersionSafe(store.lawsRoot, lawId, fromVersion, fromSha);
+  const toDoc = readControlsVersionSafe(store.lawsRoot, lawId, toVersion, toSha);
 
   const fromById = new Map(fromDoc.controls.map((c) => [c.id, c]));
   const toById = new Map(toDoc.controls.map((c) => [c.id, c]));
@@ -2450,7 +2517,12 @@ function diffPrivacyLaws(diffOpts = {}, options = {}) {
   for (const [id, toCtrl] of toById.entries()) {
     const prev = fromById.get(id);
     if (!prev) {
-      added.push({ id, article: toCtrl.article, severity: toCtrl.severity, technicalCheck: toCtrl.technicalCheck });
+      added.push({
+        id: sanitizeLawField(id, 48),
+        article: sanitizeLawField(toCtrl.article, 64),
+        severity: normalizeSeverity(toCtrl.severity),
+        technicalCheck: sanitizeLawField(toCtrl.technicalCheck, 64),
+      });
     } else if (
       prev.summary !== toCtrl.summary ||
       prev.lastAmended !== toCtrl.lastAmended ||
@@ -2458,18 +2530,22 @@ function diffPrivacyLaws(diffOpts = {}, options = {}) {
       prev.technicalCheck !== toCtrl.technicalCheck
     ) {
       changed.push({
-        id,
-        article: toCtrl.article,
-        fromAmended: prev.lastAmended,
-        toAmended: toCtrl.lastAmended,
-        fromSeverity: prev.severity,
-        toSeverity: toCtrl.severity,
+        id: sanitizeLawField(id, 48),
+        article: sanitizeLawField(toCtrl.article, 64),
+        fromAmended: normalizeIsoDate(prev.lastAmended, null),
+        toAmended: normalizeIsoDate(toCtrl.lastAmended, null),
+        fromSeverity: normalizeSeverity(prev.severity),
+        toSeverity: normalizeSeverity(toCtrl.severity),
       });
     }
   }
   for (const [id, prev] of fromById.entries()) {
     if (!toById.has(id)) {
-      removed.push({ id, article: prev.article, severity: prev.severity });
+      removed.push({
+        id: sanitizeLawField(id, 48),
+        article: sanitizeLawField(prev.article, 64),
+        severity: normalizeSeverity(prev.severity),
+      });
     }
   }
 
