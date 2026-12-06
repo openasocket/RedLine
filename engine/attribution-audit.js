@@ -437,15 +437,22 @@ function normalizeDependencyList(rawDeps, effectivePolicy) {
 }
 
 function collectDependenciesForAttribution(absRoot, options = {}) {
-  const ledger = !options.licensePolicy ? readLedger(absRoot) : null;
+  const env = options.env || process.env;
+  const ledger = !options.licensePolicy ? readLedger(absRoot, env) : null;
   const effectivePolicy = options.licensePolicy || (ledger && ledger.licensePolicy) || DEFAULT_LICENSE_POLICY;
 
   if (Array.isArray(options.dependencies)) {
     const normalized = normalizeDependencyList(options.dependencies, effectivePolicy);
+    const manifestsScanned = Array.isArray(options.manifestsScanned) ? options.manifestsScanned : ['provided'];
+    const hasLockfile = manifestsScanned.some((m) =>
+      /^(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|go\.sum)$/i.test(m)
+    );
     return {
       ...normalized,
-      manifestsScanned: Array.isArray(options.manifestsScanned) ? options.manifestsScanned : ['provided'],
-      hasDepInventory: true,
+      manifestsScanned,
+      hasDepInventory: options.hasDepInventory !== undefined
+        ? Boolean(options.hasDepInventory)
+        : (hasLockfile || normalized.dependencies.length > 0),
       effectivePolicy,
     };
   }
@@ -547,6 +554,7 @@ function findAttributionFiles(absRoot) {
 
 function cleanCandidatePackageToken(raw) {
   let tok = String(raw || '').trim();
+  if (!tok || tok.length > 256) return null;
   // Strip markdown emphasis/code wrappers and trailing punctuation.
   tok = tok.replace(/^[*_`"'[\]()]+/, '').replace(/[*_`"'[\](),:;]+$/, '');
   if (!tok) return null;
@@ -784,7 +792,8 @@ function isDependencyMentionedInProse(depName, nonBoilerplateText) {
 }
 
 function checkAttributionDrift(absRoot, dependencies, options = {}) {
-  const ledger = !options.licensePolicy ? readLedger(absRoot) : null;
+  const env = options.env || process.env;
+  const ledger = !options.licensePolicy ? readLedger(absRoot, env) : null;
   const effectivePolicy = options.licensePolicy || (ledger && ledger.licensePolicy) || DEFAULT_LICENSE_POLICY;
 
   const depInfo = Array.isArray(dependencies)
@@ -1179,10 +1188,10 @@ function analyzeModelLicenseText(rawText, effectivePolicy) {
   };
 
   // Extract explicit YAML frontmatter or key-value `license:` / `license_name:` fields first.
-  const fmLicenseMatch = /^\s*(?:license|model_license|spdx)\s*:\s*["']?([^\n"'#]+?)["']?\s*$/im.exec(text);
-  const fmLicenseNameMatch = /^\s*license_name\s*:\s*["']?([^\n"'#]+?)["']?\s*$/im.exec(text);
-  const declaredExpr = fmLicenseMatch ? fmLicenseMatch[1].trim() : '';
-  const declaredName = fmLicenseNameMatch ? fmLicenseNameMatch[1].trim() : '';
+  const fmLicenseMatch = /^\s*(?:license|model_license|spdx)\s*:\s*["']?([^\n"'#]+)/im.exec(text);
+  const fmLicenseNameMatch = /^\s*license_name\s*:\s*["']?([^\n"'#]+)/im.exec(text);
+  const declaredExpr = fmLicenseMatch ? fmLicenseMatch[1].replace(/["']\s*$/, '').trim() : '';
+  const declaredName = fmLicenseNameMatch ? fmLicenseNameMatch[1].replace(/["']\s*$/, '').trim() : '';
   const combinedDeclared = [declaredExpr, declaredName].filter(Boolean).join(' ');
 
   let primaryLicense = declaredExpr || declaredName || '';
@@ -1257,12 +1266,11 @@ function analyzeModelLicenseText(rawText, effectivePolicy) {
     }
   }
 
-  // If any explicit restriction triggered, evaluate via `hooks/scanner.js` or mark blocked directly.
+  // If any explicit restriction triggered, mark blocked directly.
   if (restrictions.length > 0) {
     const evalToken = primaryLicense || restrictions[0];
-    const ev = evaluateSpdxExpression(evalToken, effectivePolicy);
     return {
-      status: ev.status === 'allowed' ? 'blocked' : 'blocked',
+      status: 'blocked',
       detectedLicense: scrubString(evalToken, 64),
       restrictions,
       mauThreshold,
@@ -1378,7 +1386,8 @@ function scanBundledFontsAndModels(absRoot, options = {}) {
   const maxFiles = Math.max(100, Number(options.maxFiles) || MAX_ASSET_WALK_FILES);
   const maxDirs = Math.max(50, Number(options.maxDirs) || MAX_ASSET_WALK_DIRS);
   const maxDepth = Math.max(1, Number(options.maxDepth) || MAX_ASSET_WALK_DEPTH);
-  const ledger = !options.licensePolicy ? readLedger(absRoot) : null;
+  const env = options.env || process.env;
+  const ledger = !options.licensePolicy ? readLedger(absRoot, env) : null;
   const effectivePolicy = options.licensePolicy || (ledger && ledger.licensePolicy) || DEFAULT_LICENSE_POLICY;
 
   const fontItems = [];
@@ -1800,11 +1809,12 @@ function auditAttributions(options = {}) {
   }
 
   for (const sym of drift.symlinkSkipped) {
+    const safeSym = scrubString(sym, 160);
     findings.push({
       severity: 'WARN',
       kind: 'attribution-symlink-skipped',
-      file: sym,
-      message: `Refused to follow symlinked license/attribution file: ${sym}`,
+      file: safeSym,
+      message: `Refused to follow symlinked license/attribution file: ${safeSym}`,
     });
   }
 
@@ -2039,6 +2049,7 @@ function parseCliArgs(argv = []) {
 function printUsage() {
   console.log([
     'RedLine Attribution Drift Verifier & Bundled Font / ML Model License Scanner',
+    `Framing: ${REQUIRED_FRAMING} (pre-flight risk readiness only — not formal legal counsel).`,
     '',
     'Usage: node engine/attribution-audit.js [options]',
     '',
@@ -2084,18 +2095,20 @@ function main(argv = process.argv.slice(2)) {
       console.log(compact.json);
     } else {
       const s = report.summary;
-      console.log(
+      const lines = [
         `RedLine Attribution Audit [${report.gate}] deps=${s.totalDependencies} ` +
-        `attr=${s.attributionCovered}/${s.attributionRequired} (missing=${s.missingFromAttribution} stale=${s.staleAttributionEntries}) ` +
-        `fonts=${s.fontsTotal} (block=${s.fontsBlocked} missing=${s.fontsMissingLicense}) ` +
-        `models=${s.modelsTotal} (block=${s.modelsBlocked} review=${s.modelsReviewRequired} missing=${s.modelsMissingLicense})`
-      );
+          `attr=${s.attributionCovered}/${s.attributionRequired} (missing=${s.missingFromAttribution} stale=${s.staleAttributionEntries}) ` +
+          `fonts=${s.fontsTotal} (block=${s.fontsBlocked} missing=${s.fontsMissingLicense}) ` +
+          `models=${s.modelsTotal} (block=${s.modelsBlocked} review=${s.modelsReviewRequired} missing=${s.modelsMissingLicense})`,
+        `Framing: ${REQUIRED_FRAMING}`,
+      ];
       if (report.draft && report.draft.writtenPath) {
-        console.log(`  [DRAFT] ${report.draft.writtenPath} (${report.draft.packageCount} packages, ${report.draft.bytes} B)`);
+        lines.push(scrubString(`  [DRAFT] ${report.draft.writtenPath} (${report.draft.packageCount} packages, ${report.draft.bytes} B)`, 240));
       }
       for (const f of report.findings.slice(0, 12)) {
-        console.log(`  [${f.severity}] ${f.kind}: ${f.message}`);
+        lines.push(scrubString(`  [${f.severity}] ${f.kind}: ${f.message}`, 240));
       }
+      console.log(clampUtf8(lines.join('\n'), MAX_OUTPUT_BYTES - 1));
     }
   } catch (err) {
     const code = (err && err.code) || 'ATTRIBUTION_AUDIT_ERROR';

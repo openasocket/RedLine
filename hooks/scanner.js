@@ -170,9 +170,14 @@ function tokenizeSpdx(expr) {
   return tokens;
 }
 
+const MAX_SPDX_EXPR_LENGTH = 512;
+const MAX_SPDX_TOKENS = 128;
+const MAX_SPDX_PAREN_DEPTH = 16;
+
 // Recursive-descent SPDX expression evaluator supporting (), AND, OR, WITH.
 //   - OR  picks the BEST (lowest risk rank) branch (recipient may elect the permissive option).
 //   - AND picks the WORST (highest risk rank) branch (all obligations attach simultaneously).
+// Fail-closed on oversized/malformed expressions, deep recursion, or unconsumed trailing tokens.
 function evaluateSpdxExpression(expr, licensePolicy) {
   const raw = String(expr || '').trim();
   if (!raw || /^see\s+license\s+in\b/i.test(raw)) {
@@ -187,9 +192,21 @@ function evaluateSpdxExpression(expr, licensePolicy) {
     };
   }
 
+  if (raw.length > MAX_SPDX_EXPR_LENGTH) {
+    return {
+      expression: raw.slice(0, MAX_SPDX_EXPR_LENGTH),
+      status: 'unknown',
+      licenses: [],
+      elected: null,
+      blockedLicenses: [],
+      reviewLicenses: [],
+      unknownLicenses: ['(oversized-spdx-expression)'],
+    };
+  }
+
   const policySets = normalizePolicySets(licensePolicy);
   const tokens = tokenizeSpdx(raw);
-  if (tokens.length === 0) {
+  if (tokens.length === 0 || tokens.length > MAX_SPDX_TOKENS) {
     return {
       expression: raw,
       status: 'unknown',
@@ -197,11 +214,12 @@ function evaluateSpdxExpression(expr, licensePolicy) {
       elected: null,
       blockedLicenses: [],
       reviewLicenses: [],
-      unknownLicenses: ['(missing)'],
+      unknownLicenses: [tokens.length === 0 ? '(missing)' : '(oversized-spdx-expression)'],
     };
   }
 
   let pos = 0;
+  let malformed = false;
   const peek = () => tokens[pos] || null;
   const consume = () => tokens[pos++] || null;
 
@@ -241,13 +259,25 @@ function evaluateSpdxExpression(expr, licensePolicy) {
     };
   }
 
-  function parsePrimary() {
+  function parsePrimary(depth) {
+    if (depth > MAX_SPDX_PAREN_DEPTH) {
+      malformed = true;
+      pos = tokens.length;
+      return makeLeaf('(max-depth-exceeded)', 'unknown');
+    }
     const tok = peek();
-    if (!tok) return makeLeaf('(empty)', 'unknown');
+    if (!tok) {
+      malformed = true;
+      return makeLeaf('(empty)', 'unknown');
+    }
     if (tok.type === '(') {
       consume();
-      const inner = parseOr();
-      if (peek() && peek().type === ')') consume();
+      const inner = parseOr(depth + 1);
+      if (peek() && peek().type === ')') {
+        consume();
+      } else {
+        malformed = true;
+      }
       return inner;
     }
     if (tok.type === 'ID') {
@@ -267,31 +297,57 @@ function evaluateSpdxExpression(expr, licensePolicy) {
       }
       return makeLeaf(baseId, base.status);
     }
+    malformed = true;
     consume();
     return makeLeaf(tok.value, 'unknown');
   }
 
-  function parseAnd() {
-    let left = parsePrimary();
+  function parseAnd(depth) {
+    let left = parsePrimary(depth);
     while (peek() && peek().type === 'AND') {
       consume();
-      const right = parsePrimary();
+      const right = parsePrimary(depth);
       left = combineAnd(left, right);
     }
     return left;
   }
 
-  function parseOr() {
-    let left = parseAnd();
+  function parseOr(depth) {
+    let left = parseAnd(depth);
     while (peek() && peek().type === 'OR') {
       consume();
-      const right = parseAnd();
+      const right = parseAnd(depth);
       left = combineOr(left, right);
     }
     return left;
   }
 
-  const result = parseOr();
+  let result = parseOr(0);
+
+  // Fail closed when trailing tokens remain or syntax was malformed (prevents e.g.
+  // "MIT ) AND GPL-3.0-only" or "MIT GPL-3.0-only" from passing as allowed).
+  if (pos < tokens.length || malformed) {
+    const trailingLeaves = [];
+    while (pos < tokens.length) {
+      const rem = consume();
+      if (rem && rem.type === 'ID') {
+        const cls = classifySpdxAtom(rem.value, policySets);
+        trailingLeaves.push(makeLeaf(rem.value, cls.status));
+      }
+    }
+    for (const leaf of trailingLeaves) {
+      result = combineAnd(result, leaf);
+    }
+    if (result.status === 'allowed') {
+      result = {
+        ...result,
+        status: 'unknown',
+        elected: null,
+        unknownLicenses: [...new Set([...result.unknownLicenses, raw])],
+      };
+    }
+  }
+
   return {
     expression: raw,
     ...result,
@@ -349,7 +405,14 @@ function parseTomlBlocks(content, headerPattern) {
 function checkRootAttribution(absRoot) {
   let entries = [];
   try {
-    entries = fs.readdirSync(absRoot);
+    entries = fs.readdirSync(absRoot).filter((e) => {
+      try {
+        const st = fs.lstatSync(path.join(absRoot, e));
+        return !st.isSymbolicLink() && st.isFile();
+      } catch {
+        return false;
+      }
+    });
   } catch { /* ignore */ }
   const lowerSet = new Set(entries.map((e) => e.toLowerCase()));
   const hasLicense = entries.some((e) => /^license(?:\.[a-z0-9]+)?$/i.test(e));
@@ -375,7 +438,20 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
     const dedupe = `${source}::${cleanName}@${cleanVer}::${licenseExpr}`;
     if (seenKey.has(dedupe)) return;
     seenKey.add(dedupe);
-    const evaluation = evaluateSpdxExpression(licenseExpr, effectivePolicy);
+    let evaluation;
+    try {
+      evaluation = evaluateSpdxExpression(licenseExpr, effectivePolicy);
+    } catch {
+      evaluation = {
+        expression: sanitizeText(String(licenseExpr || '(malformed)'), 96),
+        status: 'unknown',
+        licenses: [],
+        elected: null,
+        blockedLicenses: [],
+        reviewLicenses: [],
+        unknownLicenses: ['(malformed-spdx-expression)'],
+      };
+    }
     entries.push({
       name: cleanName,
       version: cleanVer,
@@ -470,9 +546,9 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
           currentPkg = pkgMatch[1];
           continue;
         }
-        const licMatch = /^\s+license:\s*["']?([^"'\n#]+?)["']?\s*$/i.exec(line);
+        const licMatch = /^\s+license:\s*["']?([^"'\n#]+)/i.exec(line);
         if (licMatch && currentPkg) {
-          addEntry(currentPkg, '', licMatch[1].trim(), lockName);
+          addEntry(currentPkg, '', licMatch[1].replace(/["']\s*$/, '').trim(), lockName);
         }
       }
     } catch { /* ignore */ }
@@ -589,9 +665,9 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
           });
           const rel = path.relative(absRoot, full).replace(/\\/g, '/');
           manifestsScanned.push(rel);
-          const fmMatch = /^\s*license\s*:\s*["']?([^\n"'#]+?)["']?\s*$/im.exec(text);
+          const fmMatch = /^\s*license\s*:\s*["']?([^\n"'#]+)/im.exec(text);
           if (fmMatch) {
-            addEntry(path.basename(path.dirname(full)) || ent.name, 'model', fmMatch[1].trim(), rel);
+            addEntry(path.basename(path.dirname(full)) || ent.name, 'model', fmMatch[1].replace(/["']\s*$/, '').trim(), rel);
             continue;
           }
           const cueRe = /\b(NonCommercial|CC-BY-NC(?:-[A-Z0-9.-]+)?|RAIL-M|OpenRAIL|Llama[- ]Community|UNLICENSED|AGPL-3\.0(?:-only|-or-later)?|GPL-3\.0(?:-only|-or-later)?|SSPL-1\.0|BUSL-1\.1)\b/i;

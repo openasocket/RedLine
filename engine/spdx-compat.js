@@ -63,6 +63,7 @@ const MAX_SMALL_TOOL_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_JSON_DEPTH = 24;
 const MAX_FOUNDRY_BATCH_ITEMS = 50;
 const MAX_FOUNDRY_PAYLOAD_BYTES = 24 * 1024;
+const MAX_FOUNDRY_BATCHES = 8;
 
 const CONTROL_CHAR_RE = /[\0\r\n]/;
 const WINDOWS_BATCH_EXT_RE = /\.(cmd|bat)$/i;
@@ -108,6 +109,8 @@ const EXTRA_SCRUBBED_ENV_SET = Object.freeze(new Set([
   'ZDOTDIR',
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
+  'TRIVY_CONFIG',
+  'SYFT_CONFIG',
 ]));
 
 const ENCLAVE_PROXY_ENV_SET = Object.freeze(new Set([
@@ -204,6 +207,9 @@ function buildToolChildEnv(env = process.env, { enclave = false } = {}) {
     clean.TRIVY_OFFLINE_SCAN = 'true';
     clean.TRIVY_SKIP_DB_UPDATE = 'true';
     clean.TRIVY_SKIP_JAVA_DB_UPDATE = 'true';
+    clean.TRIVY_DISABLE_TELEMETRY = 'true';
+    clean.TRIVY_SKIP_VERSION_CHECK = 'true';
+    clean.TRIVY_SKIP_VEX_REPO_UPDATE = 'true';
     clean.CARGO_NET_OFFLINE = 'true';
   }
   return clean;
@@ -236,7 +242,13 @@ function resolveToolBinary(toolName, options = {}) {
 }
 
 function runExternalTool(binPath, args, options = {}) {
-  if (typeof binPath !== 'string' || !binPath.trim() || CONTROL_CHAR_RE.test(binPath)) {
+  const platform = options.platform || process.platform;
+  if (
+    typeof binPath !== 'string' ||
+    !binPath.trim() ||
+    CONTROL_CHAR_RE.test(binPath) ||
+    (platform === 'win32' && WINDOWS_BATCH_EXT_RE.test(binPath))
+  ) {
     return null;
   }
   if (!Array.isArray(args)) return null;
@@ -437,7 +449,9 @@ function extractFromSyft(absRoot, options = {}) {
     syftBin,
     ['scan', `dir:${absRoot}`, '-o', 'spdx-json', '-q'],
     {
+      cwd: path.resolve(__dirname, '..'),
       env: options.env,
+      platform: options.platform,
       enclave: options.enclave,
       spawnFn: options.spawnFn,
       timeoutMs: options.sbomTimeoutMs || SBOM_TOOL_TIMEOUT_MS,
@@ -712,11 +726,12 @@ function extractFromTrivy(absRoot, options = {}) {
   if (options.enclave) {
     args.push('--offline-scan', '--skip-db-update', '--skip-java-db-update');
   }
-  args.push(absRoot);
+  args.push('--', absRoot);
 
   const res = runExternalTool(trivyBin, args, {
-    cwd: absRoot,
+    cwd: path.resolve(__dirname, '..'),
     env: options.env,
+    platform: options.platform,
     enclave: options.enclave,
     spawnFn: options.spawnFn,
     timeoutMs: options.sbomTimeoutMs || SBOM_TOOL_TIMEOUT_MS,
@@ -861,25 +876,15 @@ function classifyAtomAgainstTarget(atomId, targetLicense, osadlIndex, effectiveP
   const targetNorm = targetLicense || 'proprietary';
   const targetLow = targetNorm.toLowerCase();
 
-  // 1. Exact OSADL compatibility matrix lookup (`inbound->outbound`).
-  if (osadlIndex && osadlIndex.compatMap && osadlIndex.compatMap.size > 0) {
-    const exact = osadlIndex.compatMap.get(`${atomLow}->${targetLow}`);
-    if (exact) {
-      const mapped = normalizeVerdictToken(exact.verdict);
-      if (mapped) {
-        return {
-          status: mapped,
-          reason: exact.note || `OSADL matrix ${exact.pair}: ${exact.verdict}`,
-          ruleSource: exact.source || 'osadl',
-        };
-      }
-    }
-  }
-
-  // 2. Explicit policy overrides from .redline.json / caller licensePolicy.
+  // 1. Explicit policy sets from .redline.json / caller licensePolicy.
   const blockedSet = new Set((effectivePolicy.blockedSpdx || []).map((s) => String(s).toLowerCase()));
   const reviewSet = new Set((effectivePolicy.reviewRequiredSpdx || []).map((s) => String(s).toLowerCase()));
   const allowedSet = new Set((effectivePolicy.allowedSpdx || []).map((s) => String(s).toLowerCase()));
+
+  // Fail-closed: explicit policy blocks ALWAYS take precedence over OSADL/dataset defaults.
+  if (blockedSet.has(atomLow)) {
+    return { status: 'blocked', reason: `Blocked by license policy (${atom})`, ruleSource: 'policy' };
+  }
 
   // Special OSADL incompatibility: Apache-2.0 inbound into GPL-2.0-only outbound.
   if (atomLow === 'apache-2.0' && targetLow === 'gpl-2.0-only') {
@@ -890,8 +895,34 @@ function classifyAtomAgainstTarget(atomId, targetLicense, osadlIndex, effectiveP
     };
   }
 
-  if (blockedSet.has(atomLow)) {
-    return { status: 'blocked', reason: `Blocked by license policy (${atom})`, ruleSource: 'policy' };
+  // 2. Exact OSADL compatibility matrix lookup (`inbound->outbound`).
+  // Hard incompatibilities (`blocked`) apply immediately; compatible (`allowed`) hits
+  // still yield to explicit policy `reviewRequiredSpdx` below.
+  let exactOsadl = null;
+  if (osadlIndex && osadlIndex.compatMap && osadlIndex.compatMap.size > 0) {
+    const exact = osadlIndex.compatMap.get(`${atomLow}->${targetLow}`);
+    if (exact) {
+      const mapped = normalizeVerdictToken(exact.verdict);
+      if (mapped) {
+        exactOsadl = {
+          status: mapped,
+          reason: exact.note || `OSADL matrix ${exact.pair}: ${exact.verdict}`,
+          ruleSource: exact.source || 'osadl',
+        };
+        if (mapped === 'blocked') {
+          return exactOsadl;
+        }
+      }
+    }
+  }
+
+  // Explicit `reviewRequiredSpdx` overrides permissive/allowed defaults so policy cannot be weakened.
+  if (reviewSet.has(atomLow)) {
+    return { status: 'reviewRequired', reason: `Review required by license policy (${atom})`, ruleSource: 'policy' };
+  }
+
+  if (exactOsadl) {
+    return exactOsadl;
   }
 
   // 3. Consult `spdx-osadl-licenses` dataset record when present.
@@ -933,9 +964,6 @@ function classifyAtomAgainstTarget(atomId, targetLicense, osadlIndex, effectiveP
     }
   }
 
-  if (reviewSet.has(atomLow)) {
-    return { status: 'reviewRequired', reason: `Review required by license policy (${atom})`, ruleSource: 'policy' };
-  }
   if (allowedSet.has(atomLow)) {
     return { status: 'allowed', reason: `Allowed by license policy (${atom})`, ruleSource: 'policy' };
   }
@@ -1133,7 +1161,7 @@ function evaluateWithFoundryWasm(targetLicense, uniqueExpressions, options = {})
   const concreteExprs = uniqueExpressions.filter((expr) => isConcreteLicense(expr));
   if (concreteExprs.length === 0) return null;
 
-  const batches = buildFoundryBatches(targetLicense, concreteExprs);
+  const batches = buildFoundryBatches(targetLicense, concreteExprs).slice(0, MAX_FOUNDRY_BATCHES);
   const allResolved = new Map();
 
   for (const batch of batches) {
@@ -1212,7 +1240,9 @@ function writeRawSbomArtifact(absRoot, rawSbom, deps, options = {}) {
     })),
   };
 
-  atomicWriteFileSafe(targetPath, JSON.stringify(payload, null, 2) + '\n', {
+  const scrubbedPayload = scrubValue(payload);
+
+  atomicWriteFileSafe(targetPath, JSON.stringify(scrubbedPayload, null, 2) + '\n', {
     encoding: 'utf8',
     mode: 0o600,
     dirMode: 0o700,
@@ -1390,7 +1420,7 @@ function evaluateSpdxCompatibility(options = {}) {
     throw makeSafeError('INVALID_ROOT', 'Scan root does not exist or is not a directory');
   }
 
-  const ledger = !options.licensePolicy ? readLedger(absRoot) : null;
+  const ledger = !options.licensePolicy ? readLedger(absRoot, env) : null;
   const effectivePolicy = options.licensePolicy || (ledger && ledger.licensePolicy) || DEFAULT_LICENSE_POLICY;
 
   // Fail-closed load of `spdx-osadl-licenses` dataset (tamper/symlink throws immediately).
@@ -1468,10 +1498,11 @@ function evaluateSpdxCompatibility(options = {}) {
     const fromFoundry = foundryResults && foundryResults.has(dep.expression)
       ? foundryResults.get(dep.expression)
       : null;
-    const localEval = fromFoundry
-      ? null
-      : evaluateExpressionLocally(dep.expression, targetLicense, osadlIndex, effectivePolicy);
-    const ev = fromFoundry || localEval;
+    const localEval = evaluateExpressionLocally(dep.expression, targetLicense, osadlIndex, effectivePolicy);
+    // Fail-closed reconciliation: never let Foundry downgrade an explicit policy/local `blocked` verdict.
+    const ev = fromFoundry
+      ? (localEval.status === 'blocked' && fromFoundry.status !== 'blocked' ? localEval : fromFoundry)
+      : localEval;
     const parsedLicenses = Array.isArray(ev.licenses) && ev.licenses.length > 0
       ? ev.licenses
       : (isConcreteLicense(dep.expression)
@@ -1544,7 +1575,7 @@ function evaluateSpdxCompatibility(options = {}) {
 
   const gate = blocked.length > 0
     ? 'FAIL'
-    : (reviewRequired.length > 0 || unknown.length > 0 || missingAttribution ? 'WARN' : 'PASS');
+    : (reviewRequired.length > 0 || unknown.length > 0 || missingAttribution || (reuseResult && reuseResult.compliant === false) ? 'WARN' : 'PASS');
 
   return {
     ok: true,
@@ -1645,6 +1676,7 @@ function parseCliArgs(argv = []) {
 function printUsage() {
   console.log([
     'RedLine Transitive SPDX License & Compatibility Evaluator',
+    `Framing: ${REQUIRED_FRAMING} (pre-flight risk readiness only — not formal legal counsel).`,
     '',
     'Usage: node engine/spdx-compat.js [options]',
     '',
@@ -1694,17 +1726,19 @@ function main(argv = process.argv.slice(2)) {
       console.log(compact.json);
     } else {
       const s = report.summary;
-      console.log(
-        `RedLine SPDX Compat [${report.gate}] evaluator=${report.evaluator} target=${report.targetLicense} ` +
-        `deps=${s.totalDependencies} (allow=${s.allowed} review=${s.reviewRequired} block=${s.blocked} unknown=${s.unknown}) ` +
-        `extractors=${report.extractorsUsed.join(',')}`
-      );
+      const lines = [
+        `RedLine SPDX Compat [${report.gate}] evaluator=${report.evaluator} target=${scrubString(report.targetLicense, 64)} ` +
+          `deps=${s.totalDependencies} (allow=${s.allowed} review=${s.reviewRequired} block=${s.blocked} unknown=${s.unknown}) ` +
+          `extractors=${report.extractorsUsed.join(',')}`,
+        `Framing: ${REQUIRED_FRAMING}`,
+      ];
       for (const b of report.blocked.slice(0, 10)) {
-        console.log(`  [BLOCK]  ${b.name}${b.version ? '@' + b.version : ''}: ${b.expression} — ${b.reason}`);
+        lines.push(scrubString(`  [BLOCK]  ${b.name}${b.version ? '@' + b.version : ''}: ${b.expression} — ${b.reason}`, 240));
       }
       for (const r of report.reviewRequired.slice(0, 10)) {
-        console.log(`  [REVIEW] ${r.name}${r.version ? '@' + r.version : ''}: ${r.expression} — ${r.reason}`);
+        lines.push(scrubString(`  [REVIEW] ${r.name}${r.version ? '@' + r.version : ''}: ${r.expression} — ${r.reason}`, 240));
       }
+      console.log(clampUtf8(lines.join('\n'), MAX_OUTPUT_BYTES - 1));
     }
   } catch (err) {
     const code = (err && err.code) || 'SPDX_COMPAT_ERROR';

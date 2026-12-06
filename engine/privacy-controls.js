@@ -493,31 +493,31 @@ const POLICY_NON_RETENTION_EXCLUSION_RE =
   /\b(?:free\s+trial|trial\s+period|refund|money[- ]?back|billing\s+cycle|advance\s+notice|prior\s+notice|written\s+notice|notice\s+of|respond\s+(?:to|within)|response\s+within|fulfill\s+your\s+request|verify\s+your\s+request|years?\s+old|years?\s+of\s+age|under\s+(?:the\s+age\s+of\s+)?(?:13|16|18)|at\s+least\s+(?:13|16|18)\s+years|effective\s+date|last\s+updated|copyright)\b/i;
 
 const CODE_RETENTION_DAYS_RE = new RegExp(
-  '(?:\\b(?:export\\s+)?(?:const|let|var)?\\s*)?' +
-  '([A-Za-z_][A-Za-z0-9_]*(?:retention|retain|max[_-]?age|ttl|purge[_-]?after|expire[_-]?after|delete[_-]?after)[A-Za-z0-9_]*days|' +
-  'retention[_-]?in[_-]?days|retention[_-]?days|max[_-]?age[_-]?days|ttl[_-]?days|purge[_-]?days|expire[_-]?days|delete[_-]?after[_-]?days)' +
-  '\\s*(?::\\s*[A-Za-z0-9_<>| ]+)?\\s*[:=]\\s*([^,;)\\]\\n#\\/]+)',
+  '(?:\\b(?:export\\s+)?(?:const|let|var)\\s+)?' +
+  '\\b((?:[A-Za-z_][A-Za-z0-9_]{0,32})?(?:retention|retain|max[_-]?age|ttl|purge[_-]?after|expire[_-]?after|delete[_-]?after)[A-Za-z0-9_]{0,24}days|' +
+  'retention[_-]?in[_-]?days|retention[_-]?days|max[_-]?age[_-]?days|ttl[_-]?days|purge[_-]?days|expire[_-]?days|delete[_-]?after[_-]?days)\\b' +
+  '(?:\\s*:\\s*[A-Za-z0-9_<>|]+(?:\\s*[|&]\\s*[A-Za-z0-9_<>|]+)*)?\\s*[:=]\\s*([^,;)}\\]\\n#]+)',
   'i'
 );
 
 const CODE_RETENTION_SECONDS_RE = new RegExp(
-  '(?:\\b(?:export\\s+)?(?:const|let|var)?\\s*)?' +
-  '([A-Za-z_][A-Za-z0-9_]*(?:expire[_-]?after[_-]?seconds|ttl[_-]?seconds|retention[_-]?seconds|max[_-]?age[_-]?seconds|retention[_-]?ttl[_-]?sec(?:onds)?))' +
-  '\\s*(?::\\s*[A-Za-z0-9_<>| ]+)?\\s*[:=]\\s*([^,;)\\]\\n#\\/]+)',
+  '(?:\\b(?:export\\s+)?(?:const|let|var)\\s+)?' +
+  '\\b((?:[A-Za-z_][A-Za-z0-9_]{0,32})?(?:expire[_-]?after[_-]?seconds|ttl[_-]?seconds|retention[_-]?seconds|max[_-]?age[_-]?seconds|retention[_-]?ttl[_-]?sec(?:onds)?))\\b' +
+  '(?:\\s*:\\s*[A-Za-z0-9_<>|]+(?:\\s*[|&]\\s*[A-Za-z0-9_<>|]+)*)?\\s*[:=]\\s*([^,;)}\\]\\n#]+)',
   'i'
 );
 
 const CODE_RETENTION_MS_RE = new RegExp(
-  '(?:\\b(?:export\\s+)?(?:const|let|var)?\\s*)?' +
-  '([A-Za-z_][A-Za-z0-9_]*(?:retention[_-]?ms|ttl[_-]?ms|max[_-]?age[_-]?ms|expire[_-]?after[_-]?ms))' +
-  '\\s*(?::\\s*[A-Za-z0-9_<>| ]+)?\\s*[:=]\\s*([^,;)\\]\\n#\\/]+)',
+  '(?:\\b(?:export\\s+)?(?:const|let|var)\\s+)?' +
+  '\\b((?:[A-Za-z_][A-Za-z0-9_]{0,32})?(?:retention[_-]?ms|ttl[_-]?ms|max[_-]?age[_-]?ms|expire[_-]?after[_-]?ms))\\b' +
+  '(?:\\s*:\\s*[A-Za-z0-9_<>|]+(?:\\s*[|&]\\s*[A-Za-z0-9_<>|]+)*)?\\s*[:=]\\s*([^,;)}\\]\\n#]+)',
   'i'
 );
 
 const CODE_RETENTION_OTHER_UNIT_RE = new RegExp(
-  '(?:\\b(?:export\\s+)?(?:const|let|var)?\\s*)?' +
-  '([A-Za-z_][A-Za-z0-9_]*(?:retention|max[_-]?age|ttl|expire[_-]?after|purge[_-]?after)[A-Za-z0-9_]*[_-]?(hours|weeks|months|years))' +
-  '\\s*(?::\\s*[A-Za-z0-9_<>| ]+)?\\s*[:=]\\s*([^,;)\\]\\n#\\/]+)',
+  '(?:\\b(?:export\\s+)?(?:const|let|var)\\s+)?' +
+  '\\b((?:[A-Za-z_][A-Za-z0-9_]{0,32})?(?:retention|max[_-]?age|ttl|expire[_-]?after|purge[_-]?after)[A-Za-z0-9_]{0,24}[_-]?(hours|weeks|months|years))\\b' +
+  '(?:\\s*:\\s*[A-Za-z0-9_<>|]+(?:\\s*[|&]\\s*[A-Za-z0-9_<>|]+)*)?\\s*[:=]\\s*([^,;)}\\]\\n#]+)',
   'i'
 );
 
@@ -1295,9 +1295,14 @@ function parsePrivacyManifest(xmlText, fileRel = 'PrivacyInfo.xcprivacy') {
 
   const accessedApiTypes = Array.isArray(root.NSPrivacyAccessedAPITypes)
     ? root.NSPrivacyAccessedAPITypes.filter(isPlainObject).map((entry) => ({
-        apiType: typeof entry.NSPrivacyAccessedAPIType === 'string' ? entry.NSPrivacyAccessedAPIType.trim() : '',
+        apiType: typeof entry.NSPrivacyAccessedAPIType === 'string'
+          ? scrubString(entry.NSPrivacyAccessedAPIType.trim(), 96)
+          : '',
         reasons: Array.isArray(entry.NSPrivacyAccessedAPITypeReasons)
-          ? entry.NSPrivacyAccessedAPITypeReasons.filter((r) => typeof r === 'string').map((r) => r.trim())
+          ? entry.NSPrivacyAccessedAPITypeReasons
+              .filter((r) => typeof r === 'string')
+              .map((r) => scrubString(r.trim(), 48))
+              .filter(Boolean)
           : [],
       }))
     : [];
@@ -1338,21 +1343,23 @@ function auditPrivacyManifest(rootOrOpts = {}, preCollected = null) {
       const parsed = parsePrivacyManifest(xml, mf.rel);
       manifests.push(parsed);
       if (!parsed.ok) {
+        const safeRel = scrubString(mf.rel, 128);
         findings.push({
           severity: 'FAIL',
           kind: 'apple-privacy-manifest-invalid',
           domain: 'apple-app-store',
-          location: mf.rel,
-          message: `Malformed PrivacyInfo.xcprivacy at ${mf.rel}: ${scrubString(parsed.errors[0] || 'invalid XML plist', 120)}`,
+          location: safeRel,
+          message: `Malformed PrivacyInfo.xcprivacy at ${safeRel}: ${scrubString(parsed.errors[0] || 'invalid XML plist', 120)}`,
         });
       }
     } catch (err) {
+      const safeRel = scrubString(mf.rel, 128);
       findings.push({
         severity: 'FAIL',
         kind: 'apple-privacy-manifest-unreadable',
         domain: 'apple-app-store',
-        location: mf.rel,
-        message: `Unable to read PrivacyInfo.xcprivacy at ${mf.rel}: ${scrubString((err && err.code) || 'READ_ERROR', 48)}`,
+        location: safeRel,
+        message: `Unable to read PrivacyInfo.xcprivacy at ${safeRel}: ${scrubString((err && err.code) || 'READ_ERROR', 48)}`,
       });
     }
   }
@@ -1587,7 +1594,9 @@ function auditPrivacyManifest(rootOrOpts = {}, preCollected = null) {
       // Validate reason codes on every declared NSPrivacyAccessedAPIType
       for (const m of validManifests) {
         for (const api of m.accessedApiTypes) {
-          const spec = APPLE_REQUIRED_REASON_APIS[api.apiType];
+          const spec = Object.prototype.hasOwnProperty.call(APPLE_REQUIRED_REASON_APIS, api.apiType)
+            ? APPLE_REQUIRED_REASON_APIS[api.apiType]
+            : null;
           if (!api.apiType) {
             invalidReasonCodes.push({ file: m.file, apiCategory: '(missing)', reason: '(missing)' });
             findings.push({
@@ -1611,18 +1620,19 @@ function auditPrivacyManifest(rootOrOpts = {}, preCollected = null) {
             });
             continue;
           }
-          if (spec) {
+          if (spec && Array.isArray(spec.validReasons)) {
             for (const code of api.reasons) {
-              if (!spec.validReasons.includes(code)) {
-                invalidReasonCodes.push({ file: m.file, apiCategory: api.apiType, reason: code });
+              const safeCode = scrubString(code, 48);
+              if (!spec.validReasons.includes(safeCode)) {
+                invalidReasonCodes.push({ file: m.file, apiCategory: api.apiType, reason: safeCode });
                 findings.push({
                   severity: 'WARN',
                   kind: 'apple-required-reason-code-invalid',
                   domain: 'apple-app-store',
                   apiCategory: api.apiType,
-                  reasonCode: code,
+                  reasonCode: safeCode,
                   location: m.file,
-                  message: `Unrecognized reason code "${code}" for ${spec.shortName} (${api.apiType}) in ${m.file}; expected one of ${spec.validReasons.join(', ')}`,
+                  message: `Unrecognized reason code "${safeCode}" for ${spec.shortName} (${api.apiType}) in ${m.file}; expected one of ${spec.validReasons.join(', ')}`,
                 });
               }
             }
@@ -1687,12 +1697,13 @@ function auditPrivacyManifest(rootOrOpts = {}, preCollected = null) {
 
   for (const sym of collected.symlinkSkipped) {
     if (sym.toLowerCase().endsWith('privacyinfo.xcprivacy')) {
+      const safeSym = scrubString(sym, 160);
       findings.push({
         severity: 'WARN',
         kind: 'apple-privacy-manifest-symlink-skipped',
         domain: 'apple-app-store',
-        location: sym,
-        message: `Refused to follow symlinked PrivacyInfo.xcprivacy: ${sym}`,
+        location: safeSym,
+        message: `Refused to follow symlinked PrivacyInfo.xcprivacy: ${safeSym}`,
       });
     }
   }
@@ -1738,21 +1749,21 @@ function lineHasPositiveConsentGuard(text) {
 function isEarlyReturnConsentGuard(trimmedLine) {
   if (!trimmedLine) return false;
   // Match `if (!hasConsent) return;` / `if (!cookieConsent) { return; }` / `if not has_consent: return`
+  // Note: CCPA GPC opt-out (`navigator.globalPrivacyControl`) does NOT satisfy GDPR opt-in consent.
   const isNegatedIf =
     /^if\s*\([^)]*\)/.test(trimmedLine) ||
     /^if\s+not\s+/.test(trimmedLine);
   if (!isNegatedIf) return false;
   const hasReturnOrThrow = /\b(?:return|throw)\b/.test(trimmedLine);
   if (!hasReturnOrThrow) return false;
-  return NEGATED_CONSENT_RE.test(trimmedLine) ||
-    (GPC_CLIENT_RE.test(trimmedLine) && /\breturn\b/.test(trimmedLine));
+  return NEGATED_CONSENT_RE.test(trimmedLine);
 }
 
 function hasInlineConsentGuardOnLine(line, matchIndex) {
   const prefix = line.slice(0, matchIndex);
   if (!prefix) return false;
-  // `if (hasConsent) tracker.init(...)` or `hasConsent && tracker.init(...)` or `hasConsent ? tracker.init(...) : ...`
-  if (/(?:\bif\s*\([^)]+\)\s*$|&&\s*$|\?\s*$)/.test(prefix.trimEnd())) {
+  // `if (hasConsent) tracker.init(...)`, `if (hasConsent) { tracker.init(...); }`, `hasConsent && tracker.init(...)`, or ternary
+  if (/(?:\bif\s*\([^)]+\)\s*\{?\s*$|&&\s*$|\?\s*$)/.test(prefix.trimEnd())) {
     return lineHasPositiveConsentGuard(prefix);
   }
   if (CONSENT_CALLBACK_RE.test(prefix)) {
@@ -1982,8 +1993,13 @@ function auditConsentOrderInFile(fileRel, strippedText, ext) {
       }
     }
 
-    recentNonEmpty.push(trimmed);
-    if (recentNonEmpty.length > 4) recentNonEmpty.shift();
+    if (/[;{}]$/.test(trimmed)) {
+      // Completed statement or block boundary: never bleed prior guards into subsequent functions/blocks.
+      recentNonEmpty.length = 0;
+    } else {
+      recentNonEmpty.push(trimmed);
+      if (recentNonEmpty.length > 4) recentNonEmpty.shift();
+    }
   }
 
   return { guardedTrackers, unguardedTrackers };
@@ -2392,11 +2408,15 @@ function extractCodeRetentionConstants(fileEntries = []) {
     const lines = stripped.split('\n');
 
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+      const rawLine = lines[i];
+      const line = rawLine.length > 1024 ? rawLine.slice(0, 1024) : rawLine;
       const trimmed = line.trim();
       if (!trimmed || isRegexDefinitionLine(trimmed)) continue;
       const lineNum = i + 1;
-      const contextWindow = lines.slice(Math.max(0, i - 1), Math.min(lines.length, i + 2)).join(' ');
+      const contextWindow = lines
+        .slice(Math.max(0, i - 1), Math.min(lines.length, i + 2))
+        .map((l) => (l.length > 512 ? l.slice(0, 512) : l))
+        .join(' ');
 
       // 1. Named days constant (`retentionDays = 365`, `MAX_AGE_DAYS = 90`, `retention_in_days = 365`)
       const daysMatch = CODE_RETENTION_DAYS_RE.exec(line);
@@ -2680,10 +2700,6 @@ function auditPrivacyControls(options = {}) {
     throw makeSafeError('INVALID_ROOT', 'Scan root does not exist or is not a directory');
   }
 
-  // Read ledger (optional context, e.g. jurisdictions) without mutating anything
-  const ledger = readLedger(absRoot);
-  void ledger;
-
   const collected = collectPrivacyAuditFiles(absRoot, opts);
   const policyDocs = readPolicyDocEntries(collected.policyDocs);
 
@@ -2952,6 +2968,7 @@ function parseCliArgs(argv = []) {
 function printUsage() {
   console.log([
     'RedLine Privacy Controls & Manifest Parity Engine',
+    `Framing: ${REQUIRED_FRAMING} (pre-flight risk readiness only — not formal legal counsel).`,
     '',
     'Usage: node engine/privacy-controls.js [options]',
     '',
@@ -2994,15 +3011,17 @@ function main(argv = process.argv.slice(2)) {
       console.log(compact.json);
     } else {
       const s = report.summary;
-      console.log(
+      const lines = [
         `RedLine Privacy Controls [${report.gate}] files=${s.filesScanned} policies=${s.policyDocsFound} ` +
-        `apple(manifests=${s.privacyManifestsFound} undeclaredApis=${s.undeclaredAppleApis} trackContradictions=${s.appleTrackingContradictions}) ` +
-        `consent(guarded=${s.guardedTrackers} unguarded=${s.unguardedTrackers} insecureCookies=${s.insecureCookies} gpc=${s.gpcHonored ? 'yes' : (s.gpcRequired ? 'missing' : 'n/a')}) ` +
-        `retention(claims=${s.policyRetentionClaims} consts=${s.codeRetentionConstants} contradictions=${s.retentionContradictions})`
-      );
+          `apple(manifests=${s.privacyManifestsFound} undeclaredApis=${s.undeclaredAppleApis} trackContradictions=${s.appleTrackingContradictions}) ` +
+          `consent(guarded=${s.guardedTrackers} unguarded=${s.unguardedTrackers} insecureCookies=${s.insecureCookies} gpc=${s.gpcHonored ? 'yes' : (s.gpcRequired ? 'missing' : 'n/a')}) ` +
+          `retention(claims=${s.policyRetentionClaims} consts=${s.codeRetentionConstants} contradictions=${s.retentionContradictions})`,
+        `Framing: ${REQUIRED_FRAMING}`,
+      ];
       for (const f of report.findings.slice(0, 12)) {
-        console.log(`  [${f.severity}] ${f.kind}: ${f.message}`);
+        lines.push(scrubString(`  [${f.severity}] ${f.kind}: ${f.message}`, 240));
       }
+      console.log(clampUtf8(lines.join('\n'), MAX_OUTPUT_BYTES - 1));
     }
   } catch (err) {
     const code = (err && err.code) || 'PRIVACY_CONTROLS_ERROR';

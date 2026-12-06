@@ -118,7 +118,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const CONTROL_CHAR_RE = /[\r\n\0]/;
 const WINDOWS_BATCH_EXT_RE = /\.(cmd|bat)$/i;
 const INLINE_SECRET_ASSIGN_RE =
-  /(\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|bearer)\b\s*[:=]\s*["'`]?)([^\s"'`,;]{8,})(["'`]?)/gi;
+  /(\b(?:password|passwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|session[_-]?token|token|jwt|bearer)\b\s*[:=]\s*["'`]?)([^\s"'`,;]{8,})(["'`]?)/gi;
 const BEARER_SPACE_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
 
 const ALLOWED_SPDX_SET = new Set(DEFAULT_LICENSE_POLICY.allowedSpdx.map((s) => s.toLowerCase()));
@@ -203,10 +203,12 @@ function isEnclaveMode(env = process.env, options = {}) {
 
 function buildEnclaveChildEnv(env = process.env) {
   const clean = scrubChildEnv(env || {});
+  const proxyKeys = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']);
   for (const key of Object.keys(clean)) {
     const upper = key.toUpperCase();
     if (
       EXTRA_SCRUBBED_ENV_SET.has(upper) ||
+      proxyKeys.has(upper) ||
       upper.startsWith('DYLD_') ||
       upper.startsWith('LD_')
     ) {

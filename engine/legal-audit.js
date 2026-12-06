@@ -823,7 +823,11 @@ function classifyOutboundUrl(rawUrl, lineText) {
   // 1. Known third-party telemetry, analytics, ad-tracking, crash, AI, or payment vendor hosts.
   for (const spec of KNOWN_ENDPOINT_VENDORS) {
     if (spec.hosts.some((h) => matchHostSuffix(hostname, h))) {
-      if (spec.pathHint && !spec.pathHint.test(pathname) && hostname === 'facebook' + '.com') {
+      if (
+        spec.pathHint &&
+        !spec.pathHint.test(pathname) &&
+        (hostname === 'facebook' + '.com' || hostname === 'www.facebook' + '.com')
+      ) {
         continue;
       }
       return {
@@ -1570,7 +1574,7 @@ function normalizeDelta(raw) {
 function buildCounselAsks(verdict, gates, deltas, rubricControls) {
   const asks = [];
   const addAsk = (text) => {
-    const clean = sanitizeText(text, 200);
+    const clean = scrubString(text, 200);
     if (clean && !asks.includes(clean)) asks.push(clean);
   };
 
@@ -1719,9 +1723,14 @@ function runLegalAudit(options = {}) {
   };
 
   // --- Gate 1: Policy-Matches-Code ---
-  const scannerPolicySignalIds = new Set();
+  const scannerPolicySignalMaxRank = new Map();
   for (const f of policyParityReport.findings || []) {
-    if (f.signal) scannerPolicySignalIds.add(String(f.signal).toLowerCase());
+    if (f.signal) {
+      const sigKey = String(f.signal).toLowerCase();
+      const sevRank = SEVERITY_RANK[String(f.severity || 'WARN').toUpperCase()] || 0;
+      const prevRank = scannerPolicySignalMaxRank.get(sigKey) || 0;
+      if (sevRank > prevRank) scannerPolicySignalMaxRank.set(sigKey, sevRank);
+    }
     pushDelta({
       severity: f.severity,
       gate: 'policyMatchesCode',
@@ -1734,13 +1743,18 @@ function runLegalAudit(options = {}) {
   }
 
   for (const f of staticDriftReport.findings || []) {
-    // Deduplicate outbound endpoint findings for a vendor already flagged by `scanPolicyCodeParity`.
+    // Deduplicate outbound endpoint findings for a vendor already flagged by `scanPolicyCodeParity`
+    // at equal or higher severity — never suppress a Domain Floor `BLOCK` (`policy-contradiction`).
     if (
       (f.kind === 'undisclosed-outbound-endpoint' || f.kind === 'policy-contradiction') &&
-      f.signal &&
-      scannerPolicySignalIds.has(String(f.signal).toLowerCase())
+      f.signal
     ) {
-      continue;
+      const sigKey = String(f.signal).toLowerCase();
+      const existingRank = scannerPolicySignalMaxRank.get(sigKey);
+      const nextRank = SEVERITY_RANK[String(f.severity || 'WARN').toUpperCase()] || 0;
+      if (existingRank !== undefined && existingRank >= nextRank) {
+        continue;
+      }
     }
     pushDelta(f);
   }
@@ -2147,7 +2161,14 @@ function buildScannerCompatibleReports(fullReport) {
 
   const policyFindings = deltas.filter((d) => d.gate === 'policyMatchesCode');
   const licenseFindings = deltas.filter((d) => d.gate === 'licenseClean');
-  const regulatoryFindings = deltas.filter((d) => d.gate === 'regulatoryReady');
+  let regulatoryFindings = deltas.filter((d) => d.gate === 'regulatoryReady');
+  if (regulatoryFindings.length === 0 && gates.regulatoryReady && gates.regulatoryReady !== 'PASS') {
+    // Surface cross-gate privacy contradictions (e.g. Apple tracking contradiction or retention-TTL)
+    // in Gate 3 review/digest summaries so a FAIL gate never prints "No pre-flight gaps detected".
+    regulatoryFindings = policyFindings.filter(
+      (d) => d.kind === 'apple-privacy-tracking-contradiction' || String(d.kind || '').startsWith('retention-ttl-')
+    );
+  }
 
   const spdx = details.spdx || {};
   const policyParity = details.policyParity || {};
@@ -2211,16 +2232,25 @@ function formatLegalAuditDigest(fullReport, opts = {}) {
 
 function formatLegalAuditReview(fullReport, opts = {}) {
   const { licenseReport, policyReport, regulatoryReport } = buildScannerCompatibleReports(fullReport);
-  return buildRedlineReview({
+  const maxBytes = Math.max(512, Number(opts.maxBytes) || MAX_OUTPUT_BYTES - 1);
+  const review = buildRedlineReview({
     id: opts.id || 'RL-01',
-    scope: opts.scope || 'workspace-preflight',
+    scope: scrubString(opts.scope || 'workspace-preflight', 96) || 'workspace-preflight',
     licenseReport,
     policyReport,
     regulatoryReport,
-    counselEscalations: fullReport.counselAsks || [],
+    counselEscalations: (fullReport.counselAsks || []).map((a) => scrubString(a, 180)),
     inboxEscalated: Boolean(opts.inboxEscalated),
-    askChallenged: opts.askChallenged || '',
+    askChallenged: scrubString(opts.askChallenged || '', 120),
   });
+  if (review && typeof review.text === 'string' && Buffer.byteLength(review.text, 'utf8') > maxBytes) {
+    return {
+      ...review,
+      text: clampUtf8(review.text, maxBytes),
+      truncated: true,
+    };
+  }
+  return review;
 }
 
 // ---------------------------------------------------------------------------
@@ -2320,6 +2350,7 @@ function parseCliArgs(argv = []) {
 function printUsage() {
   console.log([
     'RedLine Unified Deterministic License & Policy-Matches-Code Drift Engine',
+    `Framing: ${REQUIRED_FRAMING} (pre-flight risk readiness only — not formal legal counsel).`,
     '',
     'Usage: node engine/legal-audit.js [options]',
     '',
@@ -2369,10 +2400,11 @@ function main(argv = process.argv.slice(2)) {
     });
 
     if (opts.format === 'digest') {
-      console.log(formatLegalAuditDigest(fullReport));
+      console.log(clampUtf8(formatLegalAuditDigest(fullReport), cliMaxBytes));
     } else if (opts.format === 'review') {
       const review = formatLegalAuditReview(fullReport, {
         scope: path.basename(path.resolve(opts.root)),
+        maxBytes: cliMaxBytes,
       });
       console.log(review.text);
     } else {

@@ -820,3 +820,129 @@ test('secrets, credentials, query tokens, and personal emails in scanned fixture
   assert.ok(openaiEp, 'Expected OpenAI outbound endpoint to be detected');
   assert.equal(openaiEp.hostClass, 'api.openai.com');
 });
+
+// ---------------------------------------------------------------------------
+// 8. Phase 2 hardening regressions: prototype lookup, consent/TTL edge cases,
+//    BLOCK dedupe preservation, ReDoS timing, review byte cap & --help framing
+// ---------------------------------------------------------------------------
+
+test('Phase 2 hardening: PrivacyInfo proto-key safety, braced/GPC consent, object-literal TTL, BLOCK dedupe & <= 8 KiB review cap', (t) => {
+  const tmp = makeTempDir('redline-p2-hardening-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const { env, fakeHome } = makeIsolatedEnv(tmp);
+  const repoDir = path.join(tmp, 'hardening-app');
+
+  writeJsonFile(path.join(repoDir, 'package.json'), {
+    name: 'hardening-app',
+    version: '1.0.0',
+    license: 'MIT',
+  });
+
+  // Policy explicitly claiming "do not collect any telemetry" and 30-day retention
+  writeFile(
+    path.join(repoDir, 'PRIVACY_POLICY.md'),
+    [
+      '# Privacy Policy',
+      'We do not collect any telemetry or tracking data.',
+      'We retain user logs for 30 days and delete them automatically.',
+      '',
+    ].join('\n')
+  );
+
+  // PrivacyInfo.xcprivacy using prototype key `toString` as NSPrivacyAccessedAPIType
+  writeFile(
+    path.join(repoDir, 'ios', 'PrivacyInfo.xcprivacy'),
+    [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0"><dict>',
+      '  <key>NSPrivacyTracking</key><false/>',
+      '  <key>NSPrivacyAccessedAPITypes</key>',
+      '  <array><dict>',
+      '    <key>NSPrivacyAccessedAPIType</key><string>toString</string>',
+      '    <key>NSPrivacyAccessedAPITypeReasons</key><array><string>CA92.1</string></array>',
+      '  </dict></array>',
+      '</dict></plist>',
+      '',
+    ].join('\n')
+  );
+
+  // Source exercising:
+  // 1. Single-line braced consent guard (valid — must NOT flag tracker-before-consent)
+  // 2. GPC-only early return without opt-in consent (must STILL flag tracker-before-consent)
+  // 3. Single-line object-literal Mongoose TTL (31536000s = 365d vs 30d policy -> contradiction)
+  // 4. Division TTL expression (720 / 24 = 30d -> matches 30d policy)
+  // 5. Outbound posthog endpoint + posthog SDK (contradiction BLOCK must survive dedupe)
+  // 6. Benign www.facebook.com link (must NOT trigger meta-pixel)
+  // 7. ReDoS-shaped long colon/whitespace line (must finish fast)
+  writeFile(
+    path.join(repoDir, 'src', 'controls.js'),
+    [
+      'export const SOCIAL_LINK = "https://www.facebook.com/acme-corp";',
+      'export const PH_ENDPOINT = "https://app.posthog.com/capture";',
+      'export function goodGuarded(hasConsent) {',
+      '  if (hasConsent) { mixpanel.init("mp_key"); }',
+      '}',
+      'export function gpcOnlyNotOptIn() {',
+      '  if (navigator.globalPrivacyControl) return;',
+      '  posthog.init("phc_key");',
+      '}',
+      'schema.index({ createdAt: 1 }, { expireAfterSeconds: 31536000 });',
+      'export const okRetentionDays = 720 / 24;',
+      `const redosProbe = { retentionDays: ${' '.repeat(4000)}30 };`,
+      '',
+    ].join('\n')
+  );
+
+  const t0 = Date.now();
+  const report = legalAudit.runLegalAudit({
+    root: repoDir,
+    targetLicense: 'MIT',
+    env,
+    homeDir: fakeHome,
+    enclave: true,
+    disableExternalTools: true,
+  });
+  assert.ok(Date.now() - t0 < 1500, 'Retention/privacy audit must resist ReDoS backtracking');
+
+  // Prototype key `toString` in PrivacyInfo.xcprivacy did not throw
+  assert.equal(report.details.privacy.applePrivacyManifest.manifests.length, 1);
+
+  // Braced inline consent guard for mixpanel is guarded; GPC-only posthog is unguarded
+  const consent = report.details.privacy.consentAndCookies;
+  assert.ok(consent.guardedTrackers.some((g) => g.tracker === 'mixpanel'));
+  assert.ok(consent.unguardedTrackers.some((u) => u.tracker === 'posthog'));
+
+  // Object-literal expireAfterSeconds: 31536000 (365d) caught; division 720/24 = 30d evaluated properly
+  const retention = report.details.privacy.retentionParity;
+  assert.ok(retention.codeConstants.some((c) => c.identifier === 'expireAfterSeconds' && c.days === 365));
+  assert.ok(retention.codeConstants.some((c) => c.identifier === 'okRetentionDays' && c.days === 30));
+  assert.ok(retention.contradictions.some((c) => c.codeDays === 365 && c.policyDays === 30));
+
+  // Benign www.facebook.com link did not trigger meta-pixel
+  assert.ok(!report.details.staticDrift.outboundEndpoints.some((e) => e.vendor === 'meta-pixel'));
+
+  // Domain Floor BLOCK (`policy-contradiction`) for posthog survived deduplication
+  assert.equal(report.verdict, 'BLOCK');
+  assert.ok(report.deltas.some((d) => d.kind === 'policy-contradiction' && d.severity === 'BLOCK'));
+
+  // `--format review` stays <= 8192 UTF-8 bytes even with multi-byte UTF-8 findings
+  const bigReport = {
+    ...report,
+    counselAsks: Array.from({ length: 40 }, (_, i) => `Counsel review item #${i}: ${'§日本語データ保護規制準拠'.repeat(10)}`),
+  };
+  const review = legalAudit.formatLegalAuditReview(bigReport, { scope: 'hardening-app' });
+  assert.ok(
+    Buffer.byteLength(review.text, 'utf8') < legalAudit.MAX_OUTPUT_BYTES,
+    `formatLegalAuditReview exceeded 8 KiB (${Buffer.byteLength(review.text, 'utf8')} B)`
+  );
+
+  // CLI `--help` surfaces REQUIRED_FRAMING
+  const helpRun = spawnSync(process.execPath, [LEGAL_AUDIT_CLI, '--help'], {
+    encoding: 'utf8',
+    shell: false,
+    timeout: 5000,
+  });
+  assert.equal(helpRun.status, 0);
+  assert.ok(helpRun.stdout.includes(REQUIRED_FRAMING), '--help must include REQUIRED_FRAMING');
+});
