@@ -57,6 +57,7 @@
     "audit:legal": "node engine/legal-audit.js",
     "laws:status": "node engine/laws-sync.js status --json",
     "laws:sync": "node engine/laws-sync.js sync",
+    "web:rules": "node engine/web-rules-blob.js",
     "assets": "node scripts/build-assets.mjs"
   }
 }
