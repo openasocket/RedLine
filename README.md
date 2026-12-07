@@ -329,22 +329,22 @@ npm pack --dry-run --json    # Verify clean tarball allowlist (zero dev/test/bui
 
 | Asset Family | Light Assets | Dark Assets | Measured Dimensions |
 | :--- | :--- | :--- | :--- |
-| **Logo** | [`assets/logo.png`](assets/logo.png), [`assets/logo.svg`](assets/logo.svg) | [`assets/logo-dark.png`](assets/logo-dark.png), [`assets/logo-dark.svg`](assets/logo-dark.svg) | `1024×1024` Portrait PNG · `760×220` SVG |
-| **Badge (Julian)** | [`assets/badge.png`](assets/badge.png), [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png), [`assets/badge-dark.svg`](assets/badge-dark.svg) | `912×56` 2× Retina Portrait PNG · `360×96` SVG |
-| **Badge (Julia)** | [`assets/badge-julia.png`](assets/badge-julia.png), [`assets/badge-julia.svg`](assets/badge-julia.svg) | [`assets/badge-julia-dark.png`](assets/badge-julia-dark.png), [`assets/badge-julia-dark.svg`](assets/badge-julia-dark.svg) | `912×56` 2× Retina Portrait PNG · `360×96` SVG |
-| **Seal (Julian)** | [`assets/seal.png`](assets/seal.png), [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png), [`assets/seal-dark.svg`](assets/seal-dark.svg) | `660×316` 2× Retina Portrait PNG · `256×256` SVG |
-| **Seal (Julia)** | [`assets/seal-julia.png`](assets/seal-julia.png), [`assets/seal-julia.svg`](assets/seal-julia.svg) | [`assets/seal-julia-dark.png`](assets/seal-julia-dark.png), [`assets/seal-julia-dark.svg`](assets/seal-julia-dark.svg) | `660×316` 2× Retina Portrait PNG · `256×256` SVG |
-| **Emblem SVGs (Julian / Julia)** | [`assets/julian.svg`](assets/julian.svg), [`assets/julia.svg`](assets/julia.svg) | [`assets/julian-dark.svg`](assets/julian-dark.svg), [`assets/julia-dark.svg`](assets/julia-dark.svg) | `256×256` SVG |
+| **Logo** | [`assets/logo.png`](assets/logo.png), [`assets/logo.svg`](assets/logo.svg) | [`assets/logo-dark.png`](assets/logo-dark.png), [`assets/logo-dark.svg`](assets/logo-dark.svg) | `1024×1024` Portrait PNG · `540×132` Portrait SVG |
+| **Badge (Julian)** | [`assets/badge.png`](assets/badge.png), [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png), [`assets/badge-dark.svg`](assets/badge-dark.svg) | `912×56` 2× Retina Portrait PNG · `640×46` Portrait SVG |
+| **Badge (Julia)** | [`assets/badge-julia.png`](assets/badge-julia.png), [`assets/badge-julia.svg`](assets/badge-julia.svg) | [`assets/badge-julia-dark.png`](assets/badge-julia-dark.png), [`assets/badge-julia-dark.svg`](assets/badge-julia-dark.svg) | `912×56` 2× Retina Portrait PNG · `640×46` Portrait SVG |
+| **Seal (Julian)** | [`assets/seal.png`](assets/seal.png), [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png), [`assets/seal-dark.svg`](assets/seal-dark.svg) | `660×316` 2× Retina Portrait PNG · `660×316` Portrait SVG |
+| **Seal (Julia)** | [`assets/seal-julia.png`](assets/seal-julia.png), [`assets/seal-julia.svg`](assets/seal-julia.svg) | [`assets/seal-julia-dark.png`](assets/seal-julia-dark.png), [`assets/seal-julia-dark.svg`](assets/seal-julia-dark.svg) | `660×316` 2× Retina Portrait PNG · `660×316` Portrait SVG |
+| **Portrait Cards (Julian / Julia)** | [`assets/julian.svg`](assets/julian.svg), [`assets/julia.svg`](assets/julia.svg) | [`assets/julian-dark.svg`](assets/julian-dark.svg), [`assets/julia-dark.svg`](assets/julia-dark.svg) | `512×512` Portrait SVG |
 | **Portraits & Stickers (Julian / Julia)** | [`assets/julian.png`](assets/julian.png), [`assets/julian-sticker.png`](assets/julian-sticker.png), [`assets/julia.png`](assets/julia.png), [`assets/julia-sticker.png`](assets/julia-sticker.png) | [`assets/julian-dark.png`](assets/julian-dark.png), [`assets/julia-dark.png`](assets/julia-dark.png) | `1024×1024` HiDPI PNG |
 | **Widescreen Hero** | [`assets/hero-dual.png`](assets/hero-dual.png) | [`assets/hero-dual-dark.png`](assets/hero-dual-dark.png) | `1600×760` PNG |
 | **App Icons & Favicons** | [`favicon.ico`](favicon.ico), [`assets/icons/favicon-16x16.png`](assets/icons/favicon-16x16.png) (`16×16`), [`favicon-32x32.png`](assets/icons/favicon-32x32.png) (`32×32`), [`favicon-48x48.png`](assets/icons/favicon-48x48.png) (`48×48`), [`apple-touch-icon.png`](assets/icons/apple-touch-icon.png) (`180×180`), [`icon-192.png`](assets/icons/icon-192.png) (`192×192`), [`icon-512.png`](assets/icons/icon-512.png) (`512×512`), [`icon-1024.png`](assets/icons/icon-1024.png) (`1024×1024`), [`icon-julian-512.png`](assets/icons/icon-julian-512.png) (`512×512`), [`icon-julia-512.png`](assets/icons/icon-julia-512.png) (`512×512`), [`redline.icns`](assets/icons/redline.icns) | — | Multi-resolution (`16×16` – `1024×1024`) |
 
-Rebuild derived brand assets directly from the checked-in portraits:
+Rebuild derived brand assets directly from the checked-in Option B hero portraits:
 
 ```bash
 node scripts/build-assets.mjs --derived-only # Rebuilds logo*.png, badge*.png, and seal*.png from julian*.png / julia*.png
-node scripts/build-assets.mjs --svg-only     # Regenerates all 14 geometric SVGs cleanly
-npm run assets                               # Rebuilds all 14 SVGs + all 10 portrait-derived PNGs (preserves portraits & icons)
+node scripts/build-assets.mjs --svg-only     # Rebuilds all 14 portrait-derived SVGs from julian*.png / julia*.png
+npm run assets                               # Rebuilds all 14 portrait SVGs + all 10 portrait PNGs (preserves source portraits & icons)
 ```
 
 > [!NOTE]

@@ -118,19 +118,19 @@ RedLine/
 │   └── sparks.yaml                     # Starter Crew Spark (.crew/sparks.yaml) automation template
 ├── scripts/
 │   ├── antigravity-mode.js             # Reversible Antigravity 1x skills (default) vs 4x agents mode & manifest sync
-│   ├── build-assets.mjs                # Pure Node zero-dependency Dual Adaptive visual asset generator
+│   ├── build-assets.mjs                # Dual Adaptive portrait-derived visual brand asset generator (zero illustrative icons)
 │   ├── codex-config.js                 # Safe Codex config.toml legacy subagent migration via codex app-server
 │   ├── cursor-sync.js                  # Hermetic Cursor plugin, rules, skills, agents & ~/.cursor/hooks.json sync
 │   └── install-all.js                  # Hermetic RT-GATE-10 cross-platform 9-harness installer, registry publisher & cache pruner
 ├── assets/
-│   ├── logo.svg, logo.png (760×220), logo-dark.svg, logo-dark.png (760×220)
+│   ├── logo.svg (540×132), logo.png (1024×1024), logo-dark.svg (540×132), logo-dark.png (1024×1024)
 │   ├── hero-dual.png (1600×760), hero-dual-dark.png (1600×760)
-│   ├── julian.svg (256×256), julian.png (1024×1024), julian-dark.svg, julian-dark.png, julian-sticker.png (1024×1024)
-│   ├── julia.svg (256×256), julia.png (1024×1024), julia-dark.svg, julia-dark.png, julia-sticker.png (1024×1024)
-│   ├── badge.svg, badge.png (360×96), badge-dark.svg, badge-dark.png (360×96)
-│   ├── badge-julia.svg, badge-julia.png (360×96), badge-julia-dark.svg, badge-julia-dark.png (360×96)
-│   ├── seal.svg, seal.png (256×256), seal-dark.svg, seal-dark.png (256×256)
-│   ├── seal-julia.svg, seal-julia.png (256×256), seal-julia-dark.svg, seal-julia-dark.png (256×256)
+│   ├── julian.svg (512×512), julian.png (1024×1024), julian-dark.svg (512×512), julian-dark.png, julian-sticker.png (1024×1024)
+│   ├── julia.svg (512×512), julia.png (1024×1024), julia-dark.svg (512×512), julia-dark.png, julia-sticker.png (1024×1024)
+│   ├── badge.svg (640×46), badge.png (912×56), badge-dark.svg (640×46), badge-dark.png (912×56)
+│   ├── badge-julia.svg (640×46), badge-julia.png (912×56), badge-julia-dark.svg (640×46), badge-julia-dark.png (912×56)
+│   ├── seal.svg (660×316), seal.png (660×316), seal-dark.svg (660×316), seal-dark.png (660×316)
+│   ├── seal-julia.svg (660×316), seal-julia.png (660×316), seal-julia-dark.svg (660×316), seal-julia-dark.png (660×316)
 │   └── icons/
 │       ├── favicon-16x16.png, favicon-32x32.png, favicon-48x48.png
 │       ├── apple-touch-icon.png, icon-192.png, icon-512.png, icon-1024.png

@@ -295,6 +295,16 @@ test('every assets/*.svg is well-formed XML with clean comments and Windows/Linu
       content.includes('Liberation Serif') && content.includes('DejaVu Serif'),
       `${file}: missing Linux serif fallbacks (Liberation Serif / DejaVu Serif)`
     );
+
+    // Every brand SVG must embed a scaled hero portrait PNG (no illustrative clip-art icons)
+    const imgMatch = content.match(/<image\s+href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);
+    assert.ok(imgMatch, `${file}: must embed a scaled hero portrait PNG via <image href="data:image/png;base64,...">`);
+    const decoded = Buffer.from(imgMatch[1], 'base64');
+    assert.equal(
+      decoded.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+      true,
+      `${file}: embedded data URI must decode to a valid PNG image`
+    );
   }
 
   // Opportunistic cross-check with xmllint when available on PATH
