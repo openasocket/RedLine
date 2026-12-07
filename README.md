@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
-    <img src="assets/logo.svg" alt="RedLine — Juris Jules (Julian ↔ Julia)" width="420">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.png">
+    <img src="assets/logo.png" alt="RedLine — Juris Jules (Julian ↔ Julia)" width="220">
   </picture>
 </p>
 
@@ -13,11 +13,13 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/badge.svg">
-    <img src="assets/badge.svg" alt="RedLine Pre-Flight Badge" width="240">
-  </picture>
+  <a href="https://github.com/openasocket/RedLine">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/badge.png">
+      <img src="assets/badge.png" alt="RedLine Pre-Flight Verified: Policy-Parity · License-Clean · Regulatory-Ready" width="456" height="28">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
@@ -43,7 +45,7 @@
 
 | Default Persona: **Juris Julian** (`/redline persona julian`) | Companion Persona: **Juris Julia** (`/redline persona julia`) |
 | :---: | :---: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/julian-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/julian.png"><img src="assets/julian.png" width="180" alt="Juris Jules — Julian"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/julia-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/julia.png"><img src="assets/julia.png" width="180" alt="Juris Jules — Julia"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/julian-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/julian.png"><img src="assets/julian.png" width="180" alt="Juris Jules — Julian"></picture><br><br><picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/badge.png"><img src="assets/badge.png" width="380" alt="Juris Julian Pre-Flight Badge"></picture><br><br><picture><source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/seal.png"><img src="assets/seal.png" width="330" alt="Juris Julian Pre-Flight Verification Seal"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/julia-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/julia.png"><img src="assets/julia.png" width="180" alt="Juris Jules — Julia"></picture><br><br><picture><source media="(prefers-color-scheme: dark)" srcset="assets/badge-julia-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/badge-julia.png"><img src="assets/badge-julia.png" width="380" alt="Juris Julia Pre-Flight Badge"></picture><br><br><picture><source media="(prefers-color-scheme: dark)" srcset="assets/seal-julia-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/seal-julia.png"><img src="assets/seal-julia.png" width="330" alt="Juris Julia Pre-Flight Verification Seal"></picture> |
 
 > [!IMPORTANT]
 > **Pre-Flight Risk Readiness — Never Formal Legal Counsel.**
@@ -327,25 +329,26 @@ npm pack --dry-run --json    # Verify clean tarball allowlist (zero dev/test/bui
 
 | Asset Family | Light Assets | Dark Assets | Measured Dimensions |
 | :--- | :--- | :--- | :--- |
-| **Logo** | [`assets/logo.svg`](assets/logo.svg), [`assets/logo.png`](assets/logo.png) | [`assets/logo-dark.svg`](assets/logo-dark.svg), [`assets/logo-dark.png`](assets/logo-dark.png) | `760×220` |
-| **Badge (Julian)** | [`assets/badge.svg`](assets/badge.svg), [`assets/badge.png`](assets/badge.png) | [`assets/badge-dark.svg`](assets/badge-dark.svg), [`assets/badge-dark.png`](assets/badge-dark.png) | `360×96` |
-| **Badge (Julia)** | [`assets/badge-julia.svg`](assets/badge-julia.svg), [`assets/badge-julia.png`](assets/badge-julia.png) | [`assets/badge-julia-dark.svg`](assets/badge-julia-dark.svg), [`assets/badge-julia-dark.png`](assets/badge-julia-dark.png) | `360×96` |
-| **Seal (Julian)** | [`assets/seal.svg`](assets/seal.svg), [`assets/seal.png`](assets/seal.png) | [`assets/seal-dark.svg`](assets/seal-dark.svg), [`assets/seal-dark.png`](assets/seal-dark.png) | `256×256` |
-| **Seal (Julia)** | [`assets/seal-julia.svg`](assets/seal-julia.svg), [`assets/seal-julia.png`](assets/seal-julia.png) | [`assets/seal-julia-dark.svg`](assets/seal-julia-dark.svg), [`assets/seal-julia-dark.png`](assets/seal-julia-dark.png) | `256×256` |
+| **Logo** | [`assets/logo.png`](assets/logo.png), [`assets/logo.svg`](assets/logo.svg) | [`assets/logo-dark.png`](assets/logo-dark.png), [`assets/logo-dark.svg`](assets/logo-dark.svg) | `1024×1024` Portrait PNG · `760×220` SVG |
+| **Badge (Julian)** | [`assets/badge.png`](assets/badge.png), [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png), [`assets/badge-dark.svg`](assets/badge-dark.svg) | `912×56` 2× Retina Portrait PNG · `360×96` SVG |
+| **Badge (Julia)** | [`assets/badge-julia.png`](assets/badge-julia.png), [`assets/badge-julia.svg`](assets/badge-julia.svg) | [`assets/badge-julia-dark.png`](assets/badge-julia-dark.png), [`assets/badge-julia-dark.svg`](assets/badge-julia-dark.svg) | `912×56` 2× Retina Portrait PNG · `360×96` SVG |
+| **Seal (Julian)** | [`assets/seal.png`](assets/seal.png), [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png), [`assets/seal-dark.svg`](assets/seal-dark.svg) | `660×316` 2× Retina Portrait PNG · `256×256` SVG |
+| **Seal (Julia)** | [`assets/seal-julia.png`](assets/seal-julia.png), [`assets/seal-julia.svg`](assets/seal-julia.svg) | [`assets/seal-julia-dark.png`](assets/seal-julia-dark.png), [`assets/seal-julia-dark.svg`](assets/seal-julia-dark.svg) | `660×316` 2× Retina Portrait PNG · `256×256` SVG |
 | **Emblem SVGs (Julian / Julia)** | [`assets/julian.svg`](assets/julian.svg), [`assets/julia.svg`](assets/julia.svg) | [`assets/julian-dark.svg`](assets/julian-dark.svg), [`assets/julia-dark.svg`](assets/julia-dark.svg) | `256×256` SVG |
 | **Portraits & Stickers (Julian / Julia)** | [`assets/julian.png`](assets/julian.png), [`assets/julian-sticker.png`](assets/julian-sticker.png), [`assets/julia.png`](assets/julia.png), [`assets/julia-sticker.png`](assets/julia-sticker.png) | [`assets/julian-dark.png`](assets/julian-dark.png), [`assets/julia-dark.png`](assets/julia-dark.png) | `1024×1024` HiDPI PNG |
 | **Widescreen Hero** | [`assets/hero-dual.png`](assets/hero-dual.png) | [`assets/hero-dual-dark.png`](assets/hero-dual-dark.png) | `1600×760` PNG |
 | **App Icons & Favicons** | [`favicon.ico`](favicon.ico), [`assets/icons/favicon-16x16.png`](assets/icons/favicon-16x16.png) (`16×16`), [`favicon-32x32.png`](assets/icons/favicon-32x32.png) (`32×32`), [`favicon-48x48.png`](assets/icons/favicon-48x48.png) (`48×48`), [`apple-touch-icon.png`](assets/icons/apple-touch-icon.png) (`180×180`), [`icon-192.png`](assets/icons/icon-192.png) (`192×192`), [`icon-512.png`](assets/icons/icon-512.png) (`512×512`), [`icon-1024.png`](assets/icons/icon-1024.png) (`1024×1024`), [`icon-julian-512.png`](assets/icons/icon-julian-512.png) (`512×512`), [`icon-julia-512.png`](assets/icons/icon-julia-512.png) (`512×512`), [`redline.icns`](assets/icons/redline.icns) | — | Multi-resolution (`16×16` – `1024×1024`) |
 
-Rebuild procedural brand assets with zero dependencies:
+Rebuild derived brand assets directly from the checked-in portraits:
 
 ```bash
-node scripts/build-assets.mjs --svg-only   # Regenerates all 14 SVGs cleanly
-npm run assets                             # Rebuilds all 14 SVGs + procedural PNGs, favicon.ico, and redline.icns
+node scripts/build-assets.mjs --derived-only # Rebuilds logo*.png, badge*.png, and seal*.png from julian*.png / julia*.png
+node scripts/build-assets.mjs --svg-only     # Regenerates all 14 geometric SVGs cleanly
+npm run assets                               # Rebuilds all 14 SVGs + all 10 portrait-derived PNGs (preserves portraits & icons)
 ```
 
 > [!NOTE]
-> `assets/hero-dual*.png` (`1600×760`), `assets/*-sticker.png`, `assets/icons/icon-julia*-512.png`, and the `1024×1024` illustrated portraits (`assets/julian*.png`, `assets/julia*.png`) are checked-in artwork and are not generated by `scripts/build-assets.mjs` (running `npm run assets` without `--svg-only` overwrites `assets/julian*.png` and `assets/julia*.png` with procedural `256×256` emblems).
+> `assets/hero-dual*.png` (`1600×760`), `assets/*-sticker.png`, `assets/julian*.png`, `assets/julia*.png`, and `assets/icons/*` (`favicon.ico`, `redline.icns`) are checked-in Option B portrait artwork and are preserved untouched by `scripts/build-assets.mjs`.
 
 ---
 

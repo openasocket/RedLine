@@ -3,6 +3,9 @@
 // (Juris Jules — Julian <-> Julia). Harmonized with Crew Universe Didot C✦ / Crew✦ mark.
 // Uses only built-in node:path, node:url, node:zlib, and shared ../lib/fs-safe.js.
 
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -862,90 +865,361 @@ export function buildAllSvgs() {
   return generated;
 }
 
-export function buildAllAssets() {
-  const generated = [...buildAllSvgs()];
-  const emit = (relPath, bufOrStr) => {
+const PORTRAIT_COMPOSITOR_PY = String.raw`
+import os
+import sys
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+
+assets_dir = Path(sys.argv[1])
+out_dir = Path(sys.argv[2])
+out_dir.mkdir(parents=True, exist_ok=True)
+
+
+def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    candidates = [
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/Monaco.ttf",
+        "/Library/Fonts/Courier New Bold.ttf" if bold else "/Library/Fonts/Courier New.ttf",
+        (
+            "/System/Library/Fonts/Supplemental/Courier New Bold.ttf"
+            if bold
+            else "/System/Library/Fonts/Supplemental/Courier New.ttf"
+        ),
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+            if bold
+            else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+        ),
+        (
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
+            if bold
+            else "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"
+        ),
+        "C:/Windows/Fonts/consolab.ttf" if bold else "C:/Windows/Fonts/consola.ttf",
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            try:
+                idx = 1 if (bold and c.endswith(".ttc")) else 0
+                return ImageFont.truetype(c, size=size, index=idx)
+            except Exception:
+                try:
+                    return ImageFont.truetype(c, size=size)
+                except Exception:
+                    continue
+    return ImageFont.load_default()
+
+
+def load_trimmed_square_sticker(path: Path) -> Image.Image:
+    im = Image.open(path).convert("RGBA")
+    bbox = im.getchannel("A").getbbox()
+    if bbox:
+        im = im.crop(bbox)
+    w, h = im.size
+    side = max(w, h)
+    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    sq.alpha_composite(im, ((side - w) // 2, (side - h) // 2))
+    return sq
+
+
+def build_badge_png(sticker_img: Image.Image, theme: str, persona: str) -> Image.Image:
+    W, H = 912, 56
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    divider_x = 224
+    title = "REDLINE"
+    is_julia = persona == "julia"
+
+    if theme == "light":
+        bg_left = (245, 238, 219, 255)     # Legal Pad Light panel (#F5EEDB)
+        bg_right = (253, 251, 243, 255)    # Legal Pad Light paper (#FDFBF3)
+        border_col = (28, 25, 23, 235)     # Espresso Ink (#1C1917)
+        title_col = (28, 25, 23, 255)
+        dot_col = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
+        segments = [
+            ("\u2713 ", (21, 128, 61, 255)),
+            ("POLICY-PARITY", (21, 128, 61, 255)),
+            (" \u00b7 ", (140, 128, 114, 255)),
+            ("LICENSE-CLEAN", (185, 28, 28, 255)),
+            (" \u00b7 ", (140, 128, 114, 255)),
+            ("REGULATORY-READY", (180, 83, 9, 255)),
+        ]
+    else:
+        bg_left = (20, 18, 16, 255)        # Chambers Dark (#141210)
+        bg_right = (30, 26, 23, 255)       # Chambers Panel (#1E1A17)
+        border_col = (217, 119, 6, 230) if is_julia else (220, 38, 38, 230)
+        title_col = (245, 240, 230, 255)   # Ivory Ink (#F5F0E6)
+        dot_col = (245, 158, 11, 255) if is_julia else (239, 68, 68, 255)
+        segments = [
+            ("\u2713 ", (52, 211, 153, 255)),
+            ("POLICY-PARITY", (52, 211, 153, 255)),
+            (" \u00b7 ", (156, 144, 134, 255)),
+            ("LICENSE-CLEAN", (248, 113, 113, 255)),
+            (" \u00b7 ", (156, 144, 134, 255)),
+            ("REGULATORY-READY", (251, 191, 36, 255)),
+        ]
+
+    draw.rounded_rectangle([1, 1, W - 2, H - 2], radius=12, fill=bg_right, outline=border_col, width=2)
+    left_mask = Image.new("L", (W, H), 0)
+    lm_draw = ImageDraw.Draw(left_mask)
+    lm_draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=11, fill=255)
+    lm_draw.rectangle([divider_x, 0, W, H], fill=0)
+    left_layer = Image.new("RGBA", (W, H), bg_left)
+    img.paste(left_layer, (0, 0), left_mask)
+    draw.line([(divider_x, 2), (divider_x, H - 3)], fill=border_col, width=2)
+
+    head_h = 46
+    head = sticker_img.resize((head_h, head_h), Image.Resampling.LANCZOS)
+    img.alpha_composite(head, (12, (H - head_h) // 2))
+    draw.ellipse([48, 37, 58, 47], fill=dot_col)
+
+    font_title = load_mono_font(22, bold=True)
+    font_seg = load_mono_font(19, bold=True)
+
+    tb = draw.textbbox((0, 0), title, font=font_title)
+    title_y = (H - (tb[3] - tb[1])) // 2 - tb[1]
+    draw.text((70, title_y), title, fill=title_col, font=font_title)
+
+    full_seg = "".join(t for t, _ in segments)
+    sb = draw.textbbox((0, 0), full_seg, font=font_seg)
+    seg_w = sb[2] - sb[0]
+    seg_y = (H - (sb[3] - sb[1])) // 2 - sb[1]
+    cx = divider_x + max(18, (W - divider_x - seg_w) // 2)
+    for text, col in segments:
+        draw.text((cx, seg_y), text, fill=col, font=font_seg)
+        bbox = draw.textbbox((cx, seg_y), text, font=font_seg)
+        cx = bbox[2]
+
+    return img
+
+
+def draw_four_point_spark(draw: ImageDraw.ImageDraw, cx: float, cy: float, r_outer: float, r_inner: float, fill: tuple):
+    pts = [
+        (cx, cy - r_outer),
+        (cx + r_inner, cy - r_inner),
+        (cx + r_outer, cy),
+        (cx + r_inner, cy + r_inner),
+        (cx, cy + r_outer),
+        (cx - r_inner, cy + r_inner),
+        (cx - r_outer, cy),
+        (cx - r_inner, cy - r_inner),
+    ]
+    draw.polygon(pts, fill=fill)
+
+
+def build_seal_png(sticker_img: Image.Image, theme: str, persona: str) -> Image.Image:
+    W, H = 660, 316
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    is_julia = persona == "julia"
+
+    header_text = "PRE-FLIGHT VERIFIED WITH REDLINE"
+    headline = "JURIS JULIA PRE-FLIGHT VERIFIED" if is_julia else "JURIS JULIAN PRE-FLIGHT VERIFIED"
+    checks = [
+        "\u2713 Policy-Matches-Code: telemetry, SDKs & policies synced",
+        "\u2713 License-Clean: SPDX & attribution notices verified",
+        "\u2713 Regulatory-Ready: consent, delete & store gates wired",
+        "\u2713 Pre-Flight Rigor: fail-closed guard, not legal advice",
+    ]
+    pill_text = "VERIFIED: POLICY-CLEAN  \u00b7  LICENSE-CLEAN  \u00b7  REG-READY"
+    footer_left = "redline / juris-julia" if is_julia else "redline / juris-julian"
+    footer_right = "\u00b7  Pre-flight compliance before you ship"
+
+    if theme == "light":
+        card_outer_bg = (253, 251, 243, 255)   # Legal Pad Light
+        card_inner_bg = (245, 238, 219, 255)   # Legal Pad Panel
+        outer_border = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
+        inner_border = (185, 28, 28, 150) if is_julia else (180, 83, 9, 150)
+        header_bg = (234, 224, 200, 255)
+        header_col = (28, 25, 23, 255)
+        dot_col = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
+        head_col = (28, 25, 23, 255)
+        check_mark_col = (21, 128, 61, 255)
+        check_text_col = (55, 48, 43, 255)
+        pill_bg = (254, 242, 242, 255) if not is_julia else (255, 248, 235, 255)
+        pill_col = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
+        divider_col = (214, 204, 180, 255)
+        foot_left_col = (185, 28, 28, 255)
+        foot_right_col = (87, 83, 78, 255)
+    else:
+        card_outer_bg = (20, 18, 16, 255)      # Chambers Dark
+        card_inner_bg = (30, 26, 23, 255)
+        outer_border = (217, 119, 6, 255) if is_julia else (220, 38, 38, 255)
+        inner_border = (248, 113, 113, 130) if is_julia else (245, 158, 11, 130)
+        header_bg = (42, 34, 30, 255)
+        header_col = (251, 191, 36, 255) if is_julia else (248, 113, 113, 255)
+        dot_col = (245, 158, 11, 255) if is_julia else (239, 68, 68, 255)
+        head_col = (245, 240, 230, 255)
+        check_mark_col = (52, 211, 153, 255)
+        check_text_col = (214, 205, 194, 255)
+        pill_bg = (48, 22, 22, 255) if not is_julia else (46, 33, 18, 255)
+        pill_col = (251, 191, 36, 255) if is_julia else (248, 113, 113, 255)
+        divider_col = (68, 57, 49, 255)
+        foot_left_col = (248, 113, 113, 255) if not is_julia else (251, 191, 36, 255)
+        foot_right_col = (181, 170, 156, 255)
+
+    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=card_outer_bg, outline=outer_border, width=3)
+    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=card_inner_bg, outline=inner_border, width=1)
+    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=header_bg)
+
+    f_header = load_mono_font(16, bold=True)
+    f_head = load_mono_font(18, bold=True)
+    f_check = load_mono_font(12, bold=False)
+    f_pill = load_mono_font(12, bold=True)
+    f_foot_b = load_mono_font(13, bold=True)
+    f_foot = load_mono_font(12, bold=False)
+
+    draw_four_point_spark(draw, 36, 35, 9, 2.8, dot_col)
+    hb = draw.textbbox((0, 0), header_text, font=f_header)
+    header_y = 14 + ((56 - 14) - (hb[3] - hb[1])) // 2 - hb[1]
+    draw.text((54, header_y), header_text, fill=header_col, font=f_header)
+    draw.ellipse([W - 48, 25, W - 28, 45], fill=dot_col)
+
+    char_size = 164
+    char_resized = sticker_img.resize((char_size, char_size), Image.Resampling.LANCZOS)
+    img.alpha_composite(char_resized, (14, 72))
+
+    rx = 186
+    draw.text((rx, 72), headline, fill=head_col, font=f_head)
+
+    cy = 106
+    for line in checks:
+        draw.text((rx, cy), line[:1], fill=check_mark_col, font=f_check)
+        draw.text((rx + 14, cy), line[1:], fill=check_text_col, font=f_check)
+        cy += 25
+
+    pill_box = [rx, 212, W - 24, 250]
+    draw.rounded_rectangle(pill_box, radius=10, fill=pill_bg, outline=pill_col, width=2)
+    pb = draw.textbbox((0, 0), pill_text, font=f_pill)
+    pill_x = rx + max(10, ((W - 24 - rx) - (pb[2] - pb[0])) // 2)
+    pill_y = 212 + ((250 - 212) - (pb[3] - pb[1])) // 2 - pb[1]
+    draw.text((pill_x, pill_y), pill_text, fill=pill_col, font=f_pill)
+
+    draw.line([(24, 270), (W - 24, 270)], fill=divider_col, width=1)
+    draw.text((24, 283), footer_left, fill=foot_left_col, font=f_foot_b)
+    fb = draw.textbbox((24, 283), footer_left, font=f_foot_b)
+    draw.text((fb[2] + 8, 284), footer_right, fill=foot_right_col, font=f_foot)
+
+    return img
+
+
+julian_sticker = load_trimmed_square_sticker(assets_dir / "julian-sticker.png")
+julia_sticker = load_trimmed_square_sticker(assets_dir / "julia-sticker.png")
+
+outputs = {
+    "badge.png": build_badge_png(julian_sticker, "light", "julian"),
+    "badge-dark.png": build_badge_png(julian_sticker, "dark", "julian"),
+    "badge-julia.png": build_badge_png(julia_sticker, "light", "julia"),
+    "badge-julia-dark.png": build_badge_png(julia_sticker, "dark", "julia"),
+    "seal.png": build_seal_png(julian_sticker, "light", "julian"),
+    "seal-dark.png": build_seal_png(julian_sticker, "dark", "julian"),
+    "seal-julia.png": build_seal_png(julia_sticker, "light", "julia"),
+    "seal-julia-dark.png": build_seal_png(julia_sticker, "dark", "julia"),
+}
+
+for fname, im in outputs.items():
+    im.save(out_dir / fname, format="PNG", optimize=True)
+`;
+
+function renderDerivedBadgesAndSeals(assetsDir, outDir) {
+  const runners = [
+    { cmd: 'python3', args: ['-', assetsDir, outDir] },
+    { cmd: 'uv', args: ['run', '--with', 'pillow', 'python3', '-', assetsDir, outDir] },
+  ];
+  let lastErr = '';
+  for (const runner of runners) {
+    const res = spawnSync(runner.cmd, runner.args, {
+      input: PORTRAIT_COMPOSITOR_PY,
+      encoding: 'utf8',
+      shell: false,
+      timeout: 60000,
+    });
+    if (!res.error && res.status === 0) {
+      return;
+    }
+    lastErr = res.stderr || (res.error ? res.error.message : `exit ${res.status}`);
+  }
+  throw new Error(`Failed to render portrait-derived badges/seals via Pillow: ${lastErr.trim()}`);
+}
+
+export function buildDerivedPortraitAssets() {
+  const assetsDir = path.join(ROOT, 'assets');
+  const requiredSources = [
+    'julian.png',
+    'julian-dark.png',
+    'julian-sticker.png',
+    'julia.png',
+    'julia-dark.png',
+    'julia-sticker.png',
+  ];
+  for (const src of requiredSources) {
+    const full = path.join(assetsDir, src);
+    if (!fs.existsSync(full)) {
+      throw new Error(`Missing Dec 7 source portrait: assets/${src}`);
+    }
+  }
+
+  const generated = [];
+  const emit = (relPath, buf) => {
     const full = path.join(ROOT, relPath);
-    writeAsset(full, bufOrStr);
+    writeAsset(full, buf);
     generated.push(relPath);
   };
 
-  // Raster Logos (Light & Dark)
-  emit('assets/logo.png', renderLogoPng('light'));
-  emit('assets/logo-dark.png', renderLogoPng('dark'));
+  // Portrait Logos (1024x1024 Light & Dark from refreshed Juris Julian portraits)
+  emit('assets/logo.png', fs.readFileSync(path.join(assetsDir, 'julian.png')));
+  emit('assets/logo-dark.png', fs.readFileSync(path.join(assetsDir, 'julian-dark.png')));
 
-  // Raster Alter-Ego Emblems (Julian & Julia, Light & Dark)
-  emit('assets/julian.png', renderEmblemPng('light', 'julian', 256));
-  emit('assets/julian-dark.png', renderEmblemPng('dark', 'julian', 256));
-  emit('assets/julia.png', renderEmblemPng('light', 'julia', 256));
-  emit('assets/julia-dark.png', renderEmblemPng('dark', 'julia', 256));
-
-  // Raster Badges (Julian & Julia, Light & Dark)
-  emit('assets/badge.png', renderBadgePng('light', 'julian'));
-  emit('assets/badge-dark.png', renderBadgePng('dark', 'julian'));
-  emit('assets/badge-julia.png', renderBadgePng('light', 'julia'));
-  emit('assets/badge-julia-dark.png', renderBadgePng('dark', 'julia'));
-
-  // Raster Seals (Julian & Julia, Light & Dark)
-  emit('assets/seal.png', renderSealPng('light', 'julian', 256));
-  emit('assets/seal-dark.png', renderSealPng('dark', 'julian', 256));
-  emit('assets/seal-julia.png', renderSealPng('light', 'julia', 256));
-  emit('assets/seal-julia-dark.png', renderSealPng('dark', 'julia', 256));
-
-  // Icons + Multi-Res ICO + macOS ICNS
-  const png16 = renderAppIconPng(16);
-  const png32 = renderAppIconPng(32);
-  const png48 = renderAppIconPng(48);
-  const png128 = renderAppIconPng(128);
-  const png180 = renderAppIconPng(180);
-  const png192 = renderAppIconPng(192);
-  const png256 = renderAppIconPng(256);
-  const png512 = renderAppIconPng(512);
-  const png1024 = renderAppIconPng(1024);
-
-  emit('assets/icons/favicon-16x16.png', png16);
-  emit('assets/icons/favicon-32x32.png', png32);
-  emit('assets/icons/favicon-48x48.png', png48);
-  emit('assets/icons/apple-touch-icon.png', png180);
-  emit('assets/icons/icon-192.png', png192);
-  emit('assets/icons/icon-512.png', png512);
-  emit('assets/icons/icon-1024.png', png1024);
-
-  emit(
-    'favicon.ico',
-    encodeIco([
-      { size: 16, png: png16 },
-      { size: 32, png: png32 },
-      { size: 48, png: png48 },
-    ])
-  );
-
-  emit(
-    'assets/icons/redline.icns',
-    encodeIcns([
-      { type: 'icp4', png: png16 },
-      { type: 'icp5', png: png32 },
-      { type: 'ic07', png: png128 },
-      { type: 'ic08', png: png256 },
-      { type: 'ic09', png: png512 },
-      { type: 'ic10', png: png1024 },
-    ])
-  );
+  // Portrait-Composited Badges (912x56) & Seals (660x316) for Julian & Julia (Light & Dark)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redline-assets-'));
+  try {
+    renderDerivedBadgesAndSeals(assetsDir, tmpDir);
+    const renderedNames = [
+      'badge.png',
+      'badge-dark.png',
+      'badge-julia.png',
+      'badge-julia-dark.png',
+      'seal.png',
+      'seal-dark.png',
+      'seal-julia.png',
+      'seal-julia-dark.png',
+    ];
+    for (const name of renderedNames) {
+      emit(`assets/${name}`, fs.readFileSync(path.join(tmpDir, name)));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   return generated;
+}
+
+export function buildAllAssets() {
+  return [...buildAllSvgs(), ...buildDerivedPortraitAssets()];
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const args = process.argv.slice(2);
   const svgOnly = args.includes('--svg-only');
-  const unknownArgs = args.filter((a) => a !== '--svg-only');
-  if (unknownArgs.length > 0) {
+  const derivedOnly = args.includes('--derived-only');
+  const unknownArgs = args.filter((a) => a !== '--svg-only' && a !== '--derived-only');
+  if (unknownArgs.length > 0 || (svgOnly && derivedOnly)) {
     process.stderr.write(
-      `Unknown argument(s): ${unknownArgs.join(', ')}\nUsage: node scripts/build-assets.mjs [--svg-only]\n`
+      `Invalid argument(s): ${args.join(', ')}\nUsage: node scripts/build-assets.mjs [--svg-only | --derived-only]\n`
     );
     process.exit(2);
   }
-  const files = svgOnly ? buildAllSvgs() : buildAllAssets();
-  const kind = svgOnly ? 'SVG brand assets' : 'Dual Adaptive visual assets';
+  const files = svgOnly
+    ? buildAllSvgs()
+    : derivedOnly
+      ? buildDerivedPortraitAssets()
+      : buildAllAssets();
+  const kind = svgOnly
+    ? 'SVG brand assets'
+    : derivedOnly
+      ? 'portrait-derived PNG assets'
+      : 'Dual Adaptive visual assets';
   process.stdout.write(`Generated ${files.length} RedLine ${kind}.\n`);
 }
