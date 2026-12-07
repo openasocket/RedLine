@@ -537,18 +537,27 @@ function scanLicenses(root = process.cwd(), licensePolicy) {
       manifestsScanned.push(lockName);
       const lines = raw.replace(/\r\n/g, '\n').split('\n');
       let currentPkg = '';
+      let currentVer = '';
       for (const line of lines) {
         const pkgMatch =
           lockName === 'yarn.lock'
             ? /^"?([@a-zA-Z0-9._/-]+)@[^":]+/.exec(line)
-            : /^\s{2,4}['"]?\/?([@a-zA-Z0-9._/-]+)@([0-9][^:'"\s]*)/.exec(line);
+            : /^\s{2,4}['"]?\/?([@a-zA-Z0-9._/-]+)@([0-9][^:'"\s(]*)/.exec(line);
         if (pkgMatch) {
           currentPkg = pkgMatch[1];
+          currentVer = lockName === 'pnpm-lock.yaml' ? (pkgMatch[2] || '').replace(/['":]+$/, '').trim() : '';
           continue;
         }
-        const licMatch = /^\s+license:\s*["']?([^"'\n#]+)/i.exec(line);
+        if (lockName === 'yarn.lock' && currentPkg && !currentVer) {
+          const verMatch = /^\s+version(?::\s*|\s+)["']?([^"'\n#\s]+)/i.exec(line);
+          if (verMatch) {
+            currentVer = verMatch[1].replace(/["']\s*$/, '').trim();
+            continue;
+          }
+        }
+        const licMatch = /^\s+license(?::\s*|\s+)["']?([^"'\n#]+)/i.exec(line);
         if (licMatch && currentPkg) {
-          addEntry(currentPkg, '', licMatch[1].replace(/["']\s*$/, '').trim(), lockName);
+          addEntry(currentPkg, currentVer, licMatch[1].replace(/["']\s*$/, '').trim(), lockName);
         }
       }
     } catch { /* ignore */ }
@@ -935,8 +944,15 @@ function discoverPolicyDocs(absRoot) {
     'terms.md',
     'terms_of_service.md',
     'terms-of-service.md',
+    'tos.md',
     'data_safety.md',
     'data-safety.md',
+    'subprocessors.md',
+    'subprocessor.md',
+    'cookie_policy.md',
+    'cookie-policy.md',
+    'retention_policy.md',
+    'retention-policy.md',
     'privacyinfo.xcprivacy',
   ]);
 
@@ -958,7 +974,7 @@ function discoverPolicyDocs(absRoot) {
       const lower = ent.name.toLowerCase();
       if (
         candidateNames.has(lower) ||
-        (prefix && /^(?:privacy|terms|data[_-]?safety).*\.(?:md|txt|xcprivacy)$/i.test(lower))
+        (prefix && /^(?:privacy|terms|tos|data[_-]?safety|subprocessors?|cookie[_-]?policy|retention[_-]?policy).*\.(?:md|txt|xcprivacy)$/i.test(lower))
       ) {
         const full = path.join(dir, ent.name);
         try {
@@ -981,6 +997,8 @@ function discoverPolicyDocs(absRoot) {
   if (fs.existsSync(docsDir)) checkDir(docsDir, 'docs');
   const legalDir = path.join(absRoot, 'legal');
   if (fs.existsSync(legalDir)) checkDir(legalDir, 'legal');
+  const privacyDir = path.join(absRoot, 'privacy');
+  if (fs.existsSync(privacyDir)) checkDir(privacyDir, 'privacy');
 
   return found;
 }
@@ -1005,8 +1023,20 @@ function scanPolicyCodeParity(root = process.cwd(), opts = {}) {
       continue;
     }
     const lines = text.replace(/\r\n/g, '\n').split('\n');
+    let inBlockComment = false;
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (inBlockComment) {
+        if (trimmed.includes('*/')) inBlockComment = false;
+        continue;
+      }
+      if (trimmed.startsWith('/*')) {
+        if (!trimmed.includes('*/')) inBlockComment = true;
+        continue;
+      }
+      if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('* ')) continue;
       for (const det of SDK_DETECTORS) {
         if (det.regex.test(line)) {
           if (!detectedById.has(det.id)) {

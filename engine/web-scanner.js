@@ -71,6 +71,7 @@ const {
   RULESET_VERSION,
   generateWebRulesBlob,
 } = require('./web-rules-blob');
+const { stripCommentsPreserveLines } = require('./privacy-controls');
 
 const SCANNER_NAME = 'RedLine Web Privacy Scanner';
 const SCANNER_VERSION = RULESET_VERSION;
@@ -87,6 +88,8 @@ const MAX_POLICY_BYTES = 256 * 1024; // 256 KiB max policy document
 const MAX_GPC_JSON_BYTES = 32 * 1024; // 32 KiB max /.well-known/gpc.json
 const MAX_SCOPE_FILE_BYTES = 256 * 1024;
 const MAX_POLICY_PAGES_FETCHED = 3;
+const MAX_SAME_ORIGIN_SCRIPTS_FETCHED = 4;
+const MAX_SCRIPT_BYTES = 128 * 1024; // 128 KiB max same-origin JS bundle
 const DEFAULT_ARTIFACT_DIR_REL = path.join('.local', 'redline-web');
 const WEB_FENCE_SOURCE = 'web-target';
 
@@ -676,6 +679,45 @@ function parseSetCookieHeaders(rawCookies, nowMs = Date.now()) {
   return parsed;
 }
 
+function extractDynamicScriptUrls(scriptText, targetOrigin) {
+  if (typeof scriptText !== 'string' || !scriptText.trim()) return [];
+  const stripped = stripCommentsPreserveLines(scriptText, '.js');
+  const urls = [];
+  const seen = new Set();
+
+  const addUrl = (raw) => {
+    if (!raw || urls.length >= MAX_CAPTURED_REQUEST_URLS) return;
+    const cleaned = String(raw).trim().replace(/[)'"`\\,;]+$/, '');
+    if (!cleaned || cleaned.startsWith('data:')) return;
+    try {
+      const resolved = new URL(cleaned, targetOrigin);
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;
+      const href = resolved.toString();
+      if (!seen.has(href)) {
+        seen.add(href);
+        urls.push(href);
+      }
+    } catch {
+      // ignore unparseable URL fragments
+    }
+  };
+
+  // Absolute http(s) URLs in script literals (dynamic script injection, fetch, sendBeacon, XHR, Image)
+  const absRe = /https?:\/\/[^\s"'`<>()\\;,]+/gi;
+  let m;
+  while ((m = absRe.exec(stripped)) !== null) {
+    addUrl(m[0]);
+  }
+
+  // Protocol-relative quoted URLs (e.g. "//cdn.segment.com/analytics.js/v1/...")
+  const protoRelRe = /(['"`])(\/\/[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s"'`<>()\\;,]*)?)\1/gi;
+  while ((m = protoRelRe.exec(stripped)) !== null) {
+    addUrl(m[2]);
+  }
+
+  return urls;
+}
+
 function extractHtmlSignals(html, targetOrigin) {
   const scriptSrcs = [];
   const resourceUrls = [];
@@ -706,7 +748,11 @@ function extractHtmlSignals(html, targetOrigin) {
       }
     }
     if (body && body.trim()) {
-      inlineScripts.push(body.slice(0, 8192));
+      const boundedBody = body.slice(0, 8192);
+      inlineScripts.push(boundedBody);
+      for (const dynUrl of extractDynamicScriptUrls(boundedBody, targetOrigin)) {
+        resourceUrls.push(dynUrl);
+      }
     }
   }
 
@@ -1357,6 +1403,50 @@ async function fetchDiscoveredPolicies(targetInfo, links, rulesBlob, options) {
   };
 }
 
+async function fetchSameOriginScripts(targetInfo, scriptSrcs, extraHeaders, options) {
+  const scriptBodies = [];
+  const discoveredUrls = [];
+  const seen = new Set();
+
+  for (const rawUrl of scriptSrcs || []) {
+    if (scriptBodies.length >= MAX_SAME_ORIGIN_SCRIPTS_FETCHED) break;
+    if (!rawUrl || seen.has(rawUrl)) continue;
+    seen.add(rawUrl);
+
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if (parsed.origin !== targetInfo.origin) continue;
+
+    try {
+      const res = await safeBoundedFetch(
+        parsed.toString(),
+        { headers: { Accept: 'application/javascript,text/javascript,*/*;q=0.1', ...(extraHeaders || {}) } },
+        {
+          fetchFn: options.fetchFn,
+          lookupFn: options.lookupFn,
+          timeoutMs: options.timeoutMs,
+          maxBytes: MAX_SCRIPT_BYTES,
+          validationOpts: options.validationOpts,
+        }
+      );
+      if (!res.ok || !res.bodyText) continue;
+      const body = res.bodyText.slice(0, MAX_SCRIPT_BYTES);
+      scriptBodies.push(body);
+      for (const dynUrl of extractDynamicScriptUrls(body, targetInfo.origin)) {
+        discoveredUrls.push(dynUrl);
+      }
+    } catch {
+      // ignore unreachable same-origin script asset
+    }
+  }
+
+  return { scriptBodies, discoveredUrls };
+}
+
 async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
   const validationOpts = options.validationOpts;
 
@@ -1379,17 +1469,19 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
     );
   }
   const p1Signals = extractHtmlSignals(p1Resp.bodyText, targetInfo.origin);
+  const p1SameOriginJs = await fetchSameOriginScripts(targetInfo, p1Signals.scriptSrcs, {}, options);
+  const p1AllScripts = [...p1Signals.inlineScripts, ...p1SameOriginJs.scriptBodies];
   const p1Cookies = parseSetCookieHeaders(p1Resp.setCookies);
-  const p1StorageKeys = extractInlineStorageKeys(p1Signals.inlineScripts);
+  const p1StorageKeys = extractInlineStorageKeys(p1AllScripts);
 
   const pass1 = {
     status: p1Resp.status,
     headers: p1Resp.headers,
     cookies: p1Cookies,
     storageKeys: p1StorageKeys,
-    requestUrls: [...new Set(p1Signals.resourceUrls)],
+    requestUrls: [...new Set([...p1Signals.resourceUrls, ...p1SameOriginJs.discoveredUrls])],
     scriptSrcs: p1Signals.scriptSrcs,
-    inlineScripts: p1Signals.inlineScripts,
+    inlineScripts: p1AllScripts,
     links: p1Signals.links,
     pageText: stripHtmlToPlainText(p1Resp.bodyText),
   };
@@ -1413,8 +1505,15 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
     );
   }
   const p2Signals = extractHtmlSignals(p2Resp.bodyText, targetInfo.origin);
+  const p2SameOriginJs = await fetchSameOriginScripts(
+    targetInfo,
+    p2Signals.scriptSrcs,
+    { 'Sec-GPC': '1', DNT: '1' },
+    options
+  );
+  const p2AllScripts = [...p2Signals.inlineScripts, ...p2SameOriginJs.scriptBodies];
   const p2Cookies = parseSetCookieHeaders(p2Resp.setCookies);
-  const p2StorageKeys = extractInlineStorageKeys(p2Signals.inlineScripts);
+  const p2StorageKeys = extractInlineStorageKeys(p2AllScripts);
   const wellKnownGpc = await fetchGpcWellKnown(targetInfo, options);
 
   const pass2 = {
@@ -1422,9 +1521,9 @@ async function collectWithHttpFallback(targetInfo, rulesBlob, options = {}) {
     headers: p2Resp.headers,
     cookies: p2Cookies,
     storageKeys: p2StorageKeys,
-    requestUrls: [...new Set(p2Signals.resourceUrls)],
+    requestUrls: [...new Set([...p2Signals.resourceUrls, ...p2SameOriginJs.discoveredUrls])],
     scriptSrcs: p2Signals.scriptSrcs,
-    inlineScripts: p2Signals.inlineScripts,
+    inlineScripts: p2AllScripts,
     links: p2Signals.links,
     wellKnownGpc,
   };
@@ -1444,8 +1543,10 @@ function extractInlineStorageKeys(inlineScripts) {
   const keys = [];
   const re = /\b(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"]([^'"]{1,80})['"]/gi;
   for (const script of inlineScripts || []) {
+    const stripped = stripCommentsPreserveLines(script, '.js');
+    re.lastIndex = 0;
     let m;
-    while ((m = re.exec(script)) !== null) {
+    while ((m = re.exec(stripped)) !== null) {
       keys.push(sanitizeWebSnippet(m[1], 80));
     }
   }
@@ -1486,8 +1587,12 @@ function detectTrackersInPass(passData, targetHostname, rulesBlob) {
     });
   };
 
-  const urls = [...new Set([...(passData.requestUrls || []), ...(passData.scriptSrcs || [])])];
-  const inlineText = (passData.inlineScripts || []).join('\n');
+  const strippedInlineScripts = (passData.inlineScripts || []).map((s) =>
+    stripCommentsPreserveLines(s, '.js')
+  );
+  const inlineText = strippedInlineScripts.join('\n');
+  const inlineUrls = extractDynamicScriptUrls(inlineText, `https://${targetHostname || 'localhost'}`);
+  const urls = [...new Set([...(passData.requestUrls || []), ...(passData.scriptSrcs || []), ...inlineUrls])];
 
   for (const tracker of rulesBlob.trackers || []) {
     // 1. Check outbound URL hosts and script URL patterns
@@ -1696,11 +1801,12 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
     gpcIgnoredCookies.length > 0 ||
     (pass1Suppressible.length > 0 && !wellKnownGpc.valid);
 
+  const pass2SuppressibleIds = new Set(pass2Suppressible.map((t) => t.id));
   const gpcStatus = {
     wellKnownPresent: Boolean(wellKnownGpc.present),
     wellKnownValid: Boolean(wellKnownGpc.valid),
     honored: !gpcViolated,
-    suppressedCount: Math.max(0, pass1Suppressible.length - pass2Suppressible.length),
+    suppressedCount: pass1Suppressible.filter((t) => !pass2SuppressibleIds.has(t.id)).length,
     persistingTrackersUnderGpc: gpcIgnoredTrackers,
     persistingCookiesUnderGpc: gpcIgnoredCookies,
   };
@@ -1763,6 +1869,10 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
   const claimsSpec = rulesBlob.policySurfaces.contradictionClaims;
   const claimsNoTracking = (claimsSpec.noTrackingPatterns || []).some((p) => new RegExp(p, 'i').test(combinedPolicyPlain));
   const claimsNoCookies = (claimsSpec.noCookiesPatterns || []).some((p) => new RegExp(p, 'i').test(combinedPolicyPlain));
+  const claimsNoCookiesBlanket =
+    /\b(?:no|zero|never\s+use|do\s+not\s+use|don't\s+use)\s+(?:(?:tracking|analytics|third[- ]?party)\s+(?:or|and)\s+)?cookies\b|\bcookie[- ]?free\b|\bzero\s+cookies\b/i.test(
+      combinedPolicyPlain
+    );
 
   const contradictions = [];
   const undisclosedTrackers = [];
@@ -1773,9 +1883,14 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
     pushFinding('REDLINE-WEB-005', msg, { fencedEvidence: fencedPolicySample });
   }
 
-  if (claimsNoCookies && cookieAudit.total > 0) {
-    const msg = `Live privacy policy claims zero cookies, but site set cookie(s): ${cookieAudit.cookies.map((c) => c.name).slice(0, 6).join(', ')}`;
-    contradictions.push({ kind: 'no-cookies-contradiction', observed: cookieAudit.cookies.map((c) => c.name).slice(0, 6), message: msg });
+  // Blanket "no cookies / cookie-free" claims contradict any cookie; qualified "no tracking/third-party cookies"
+  // claims only contradict non-essential tracking cookies (not strictly necessary auth/session cookies).
+  const contradictingCookies = claimsNoCookiesBlanket
+    ? cookieAudit.cookies
+    : cookieAudit.preConsentTrackingCookies;
+  if (claimsNoCookies && contradictingCookies.length > 0) {
+    const msg = `Live privacy policy claims zero cookies, but site set cookie(s): ${contradictingCookies.map((c) => c.name).slice(0, 6).join(', ')}`;
+    contradictions.push({ kind: 'no-cookies-contradiction', observed: contradictingCookies.map((c) => c.name).slice(0, 6), message: msg });
     pushFinding('REDLINE-WEB-005', msg, { fencedEvidence: fencedPolicySample });
   }
 
@@ -1818,7 +1933,11 @@ function evaluateWebAudit(targetInfo, collected, rulesBlob) {
   if (hasAiWidget && !hasAiDisclosure) {
     pushFinding('REDLINE-WEB-012', 'Embedded AI assistant/widget detected without visible AI transparency disclosure');
   }
-  const hasMinorsCue = (claimsSpec.minorsSurfacePatterns || []).some((p) => new RegExp(p, 'i').test(combinedPageAndPolicy));
+  const policyWithoutCoppaDisclaimer = combinedPageAndPolicy.replace(
+    /\b(?:not\s+(?:directed|intended|designed|targeted)\s+(?:to|at|for)|do\s+not\s+knowingly\s+collect\s+(?:personal\s+)?(?:information|data)\s+from)\s+children(?:\s+under[- ]?(?:the\s+age\s+of\s+)?13)?\b/gi,
+    ' '
+  );
+  const hasMinorsCue = (claimsSpec.minorsSurfacePatterns || []).some((p) => new RegExp(p, 'i').test(policyWithoutCoppaDisclaimer));
   const hasAgeGate = (claimsSpec.ageGatePatterns || []).some((p) => new RegExp(p, 'i').test(combinedPageAndPolicy));
   if (hasMinorsCue && !hasAgeGate) {
     pushFinding('REDLINE-WEB-012', 'Child/minors-directed web surface detected without age-gate or verifiable parental consent cues');

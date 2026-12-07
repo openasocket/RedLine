@@ -392,9 +392,14 @@ function normalizeDependencyList(rawDeps, effectivePolicy) {
         : (Array.isArray(item.sources) && item.sources.length > 0 ? item.sources[0] : 'lockfile'),
       64
     );
+    const evalRes =
+      !item.status || !(typeof item.elected === 'string' && item.elected.trim())
+        ? evaluateSpdxExpression(expression, effectivePolicy)
+        : null;
     const elected = typeof item.elected === 'string' && item.elected.trim()
       ? scrubString(item.elected.trim(), 96)
-      : null;
+      : (evalRes && evalRes.elected ? scrubString(evalRes.elected, 96) : null);
+    const resolvedStatus = item.status || (evalRes ? evalRes.status : 'unknown');
 
     const requiredLicenses = extractRequiredAttributionLicenses(
       { expression, elected, licenses: item.licenses },
@@ -410,14 +415,14 @@ function normalizeDependencyList(rawDeps, effectivePolicy) {
         expression,
         elected,
         source,
-        status: item.status || evaluateSpdxExpression(expression, effectivePolicy).status,
+        status: resolvedStatus,
         requiredLicenses,
       });
     } else {
       if (existing.expression === '(missing)' && expression !== '(missing)') {
         existing.expression = expression;
         existing.elected = elected;
-        existing.status = item.status || evaluateSpdxExpression(expression, effectivePolicy).status;
+        existing.status = resolvedStatus;
       }
       for (const lic of requiredLicenses) {
         if (!existing.requiredLicenses.includes(lic)) {
@@ -458,12 +463,14 @@ function collectDependenciesForAttribution(absRoot, options = {}) {
   }
 
   // Single-pass zero-duplication lockfile harvest via `hooks/scanner.js`.
+  // Strip synthetic HARVEST_SCAN_POLICY `status`/`elected` so `normalizeDependencyList`
+  // evaluates every harvested expression cleanly against `effectivePolicy`.
   const scan = scanLicenses(absRoot, HARVEST_SCAN_POLICY);
   const harvested = [
     ...(Array.isArray(scan.blocked) ? scan.blocked : []),
     ...(Array.isArray(scan.reviewRequired) ? scan.reviewRequired : []),
     ...(Array.isArray(scan.unknown) ? scan.unknown : []),
-  ];
+  ].map(({ status: _ignoredStatus, elected: _ignoredElected, ...rest }) => rest);
   const normalized = normalizeDependencyList(harvested, effectivePolicy);
   const manifestsScanned = Array.isArray(scan.manifestsScanned) ? scan.manifestsScanned : [];
   const hasLockfile = manifestsScanned.some((m) =>
