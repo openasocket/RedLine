@@ -83,6 +83,7 @@ function writeAsset(filePath, content) {
 }
 
 const PORTRAIT_COMPOSITOR_PY = String.raw`
+import math
 import os
 import sys
 from pathlib import Path
@@ -161,6 +162,26 @@ def draw_four_point_spark(draw: ImageDraw.ImageDraw, cx: float, cy: float, r_out
     draw.polygon(pts, fill=fill)
 
 
+def _star4_points(cx: float, cy: float, r_outer: float, r_inner: float) -> list[tuple[float, float]]:
+    pts = []
+    for i in range(8):
+        ang = -math.pi / 2 + i * (math.pi / 4)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _rosette_points(cx: float, cy: float, r_outer: float, notches: int, tooth_depth: float) -> list[tuple[float, float]]:
+    pts = []
+    total = notches * 2
+    r_inner = r_outer - tooth_depth
+    for i in range(total):
+        ang = -math.pi / 2 + i * (2 * math.pi / total)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
 def build_badge_png(sticker_img: Image.Image, theme: str, persona: str) -> Image.Image:
     W, H = 912, 56
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -233,125 +254,219 @@ def build_badge_png(sticker_img: Image.Image, theme: str, persona: str) -> Image
 
 
 def build_seal_png(sticker_img: Image.Image, theme: str, persona: str) -> Image.Image:
-    W, H = 660, 316
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+    """Build canonical 512x512 serrated tax-stamp verification medallion (2x supersampled)."""
+    S = 2  # 2x supersampling -> 1024x1024 downsampled to 512x512 via LANCZOS
+    W = H = 512 * S
+    cx = cy = 256 * S
     is_julia = persona == "julia"
 
-    header_text = "PRE-FLIGHT VERIFIED WITH REDLINE"
-    headline = "JURIS JULIA PRE-FLIGHT VERIFIED" if is_julia else "JURIS JULIAN PRE-FLIGHT VERIFIED"
-    checks = [
-        "\u2713 Policy-Matches-Code: telemetry, SDKs & policies synced",
-        "\u2713 License-Clean: SPDX & attribution notices verified",
-        "\u2713 Regulatory-Ready: consent, delete & store gates wired",
-        "\u2713 Pre-Flight Rigor: fail-closed guard, not legal advice",
-    ]
-    pill_text = "VERIFIED: POLICY-CLEAN  \u00b7  LICENSE-CLEAN  \u00b7  REG-READY"
-    footer_left = "redline / juris-julia" if is_julia else "redline / juris-julian"
-    footer_right = "\u00b7  Pre-flight compliance before you ship"
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
 
     if theme == "light":
-        card_outer_bg = (253, 251, 243, 255)
-        card_inner_bg = (245, 238, 219, 255)
-        outer_border = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
-        inner_border = (185, 28, 28, 150) if is_julia else (180, 83, 9, 150)
-        header_bg = (234, 224, 200, 255)
-        header_col = (28, 25, 23, 255)
-        dot_col = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
-        head_col = (28, 25, 23, 255)
-        check_mark_col = (21, 128, 61, 255)
-        check_text_col = (55, 48, 43, 255)
-        pill_bg = (254, 242, 242, 255) if not is_julia else (255, 248, 235, 255)
-        pill_col = (180, 83, 9, 255) if is_julia else (185, 28, 28, 255)
-        divider_col = (214, 204, 180, 255)
-        foot_left_col = (185, 28, 28, 255)
-        foot_right_col = (87, 83, 78, 255)
+        ground = (253, 251, 243, 255)      # #FDFBF3 Legal Pad Light
+        surface = (245, 238, 219, 255)     # #F5EEDB Warm Legal Pad Parchment
+        ink = (28, 25, 23, 255)            # #1C1917 Legal Ink
+        rim_outline = (28, 25, 23, 64)
+        if is_julia:
+            accent = (180, 83, 9, 255)       # #B45309 Legal Brass
+            accent2 = (185, 28, 28, 255)     # #B91C1C RedLine Crimson
+            ribbon_fill = (154, 67, 7, 255)  # #9A4307 Deep Burnished Brass (WCAG AA >= 6.3:1 w/ #FFF)
+        else:
+            accent = (185, 28, 28, 255)      # #B91C1C RedLine Crimson
+            accent2 = (21, 128, 61, 255)     # #15803D Compliance Green
+            ribbon_fill = (153, 27, 27, 255) # #991B1B Deep RedLine Crimson (WCAG AA >= 8.2:1 w/ #FFF)
     else:
-        card_outer_bg = (20, 18, 16, 255)
-        card_inner_bg = (30, 26, 23, 255)
-        outer_border = (217, 119, 6, 255) if is_julia else (220, 38, 38, 255)
-        inner_border = (248, 113, 113, 130) if is_julia else (245, 158, 11, 130)
-        header_bg = (42, 34, 30, 255)
-        header_col = (251, 191, 36, 255) if is_julia else (248, 113, 113, 255)
-        dot_col = (245, 158, 11, 255) if is_julia else (239, 68, 68, 255)
-        head_col = (245, 240, 230, 255)
-        check_mark_col = (52, 211, 153, 255)
-        check_text_col = (214, 205, 194, 255)
-        pill_bg = (48, 22, 22, 255) if not is_julia else (46, 33, 18, 255)
-        pill_col = (251, 191, 36, 255) if is_julia else (248, 113, 113, 255)
-        divider_col = (68, 57, 49, 255)
-        foot_left_col = (248, 113, 113, 255) if not is_julia else (251, 191, 36, 255)
-        foot_right_col = (181, 170, 156, 255)
+        ground = (20, 18, 16, 255)         # #141210 Chambers Dark
+        surface = (30, 26, 23, 255)        # #1E1A17 Chambers Espresso Panel
+        ink = (245, 240, 230, 255)         # #F5F0E6 Warm Parchment Ink
+        rim_outline = (245, 240, 230, 55)
+        if is_julia:
+            accent = (217, 119, 6, 255)      # #D97706 Chambers Amber/Brass
+            accent2 = (239, 68, 68, 255)     # #EF4444 Chambers Crimson
+            ribbon_fill = (180, 83, 9, 255)  # #B45309 Burnished Brass (WCAG AA >= 5.0:1 w/ #FFF)
+        else:
+            accent = (239, 68, 68, 255)      # #EF4444 Chambers Crimson
+            accent2 = (52, 211, 153, 255)    # #34D399 Signal Emerald
+            ribbon_fill = (185, 28, 28, 255) # #B91C1C RedLine Crimson (WCAG AA >= 6.4:1 w/ #FFF)
 
-    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=card_outer_bg, outline=outer_border, width=3)
-    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=card_inner_bg, outline=inner_border, width=1)
-    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=header_bg)
+    # 1. Outer 36-tooth serrated tax-stamp rosette (transparent outside teeth)
+    rosette = _rosette_points(cx, cy, 238 * S, 36, 16 * S)
+    draw.polygon(rosette, fill=accent)
 
-    f_header = load_mono_font(16, bold=True)
-    f_head = load_mono_font(18, bold=True)
-    f_check = load_mono_font(12, bold=False)
-    f_pill = load_mono_font(12, bold=True)
-    f_foot_b = load_mono_font(13, bold=True)
-    f_foot = load_mono_font(12, bold=False)
+    # 2. Inner verification ring band
+    r_band = 210 * S
+    draw.ellipse([cx - r_band, cy - r_band, cx + r_band, cy + r_band], fill=ground)
 
-    draw_four_point_spark(draw, 36, 35, 9, 2.8, dot_col)
-    hb = draw.textbbox((0, 0), header_text, font=f_header)
-    header_y = 14 + ((56 - 14) - (hb[3] - hb[1])) // 2 - hb[1]
-    draw.text((54, header_y), header_text, fill=header_col, font=f_header)
-    draw.ellipse([W - 48, 25, W - 28, 45], fill=dot_col)
+    r_ring1 = 203 * S
+    draw.ellipse([cx - r_ring1, cy - r_ring1, cx + r_ring1, cy + r_ring1], outline=accent2, width=5 * S)
 
-    char_size = 164
+    r_ring2 = 182 * S
+    draw.ellipse([cx - r_ring2, cy - r_ring2, cx + r_ring2, cy + r_ring2], outline=accent, width=int(2.5 * S))
+
+    # 3. 6 perimeter 4-point stars along the open left/right verification ring arcs
+    #    (2, 3, 4, 8, 9, 10 o'clock — omitted behind top/bottom pills so zero clipping)
+    for i in (0, 1, 5, 6, 7, 11):
+        ang = i * (2 * math.pi / 12)
+        sx = cx + math.cos(ang) * (192.5 * S)
+        sy = cy + math.sin(ang) * (192.5 * S)
+        star_col = accent2 if i in (0, 6) else accent
+        draw.polygon(_star4_points(sx, sy, 8.0 * S, 2.8 * S), fill=star_col)
+
+    # 4. Centerpiece circular portrait medallion
+    med_cx, med_cy = cx, 256 * S
+    r_med = 156 * S
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        fill=surface,
+    )
+
+    # Clip monochrome comic-ink die-cut sticker portrait cleanly to r=150 and alpha-composite
+    # over the themed surface fill (preserving dark Chambers backdrop in dark mode).
+    r_clip = 150 * S
+    portrait_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    char_size = int(264 * S)
     char_resized = sticker_img.resize((char_size, char_size), Image.Resampling.LANCZOS)
-    img.alpha_composite(char_resized, (14, 72))
+    px = int(med_cx - char_size // 2)
+    py = int(med_cy - char_size // 2 - 2 * S)
+    portrait_layer.alpha_composite(char_resized, (px, py))
 
-    rx = 186
-    draw.text((rx, 72), headline, fill=head_col, font=f_head)
+    clip_mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(clip_mask).ellipse(
+        [med_cx - r_clip, med_cy - r_clip, med_cx + r_clip, med_cy + r_clip],
+        fill=255,
+    )
+    r_ch, g_ch, b_ch, a_ch = portrait_layer.split()
+    clipped_alpha = Image.composite(a_ch, Image.new("L", (W, H), 0), clip_mask)
+    clipped_portrait = Image.merge("RGBA", (r_ch, g_ch, b_ch, clipped_alpha))
+    img.alpha_composite(clipped_portrait)
 
-    cy = 106
-    for line in checks:
-        draw.text((rx, cy), line[:1], fill=check_mark_col, font=f_check)
-        draw.text((rx + 14, cy), line[1:], fill=check_text_col, font=f_check)
-        cy += 25
+    # Crisp primary-accent outer rim + subtle inner hairline
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        outline=accent,
+        width=int(4.5 * S),
+    )
+    r_inner_rim = 149 * S
+    draw.ellipse(
+        [med_cx - r_inner_rim, med_cy - r_inner_rim, med_cx + r_inner_rim, med_cy + r_inner_rim],
+        outline=rim_outline,
+        width=int(1.5 * S),
+    )
 
-    pill_box = [rx, 212, W - 24, 250]
-    draw.rounded_rectangle(pill_box, radius=10, fill=pill_bg, outline=pill_col, width=2)
-    pb = draw.textbbox((0, 0), pill_text, font=f_pill)
-    pill_x = rx + max(10, ((W - 24 - rx) - (pb[2] - pb[0])) // 2)
-    pill_y = 212 + ((250 - 212) - (pb[3] - pb[1])) // 2 - pb[1]
-    draw.text((pill_x, pill_y), pill_text, fill=pill_col, font=f_pill)
+    # 5. Top identity pill: REDLINE · JURIS JULIAN / REDLINE · JURIS JULIA
+    top_w, top_h = 306 * S, 40 * S
+    top_x = cx - top_w // 2
+    top_y = 54 * S
+    draw.rounded_rectangle(
+        [top_x, top_y, top_x + top_w, top_y + top_h],
+        radius=20 * S,
+        fill=ground,
+        outline=accent,
+        width=3 * S,
+    )
+    f_top = load_mono_font(15 * S, bold=True)
+    top_label = "REDLINE \u00b7 JURIS JULIA" if is_julia else "REDLINE \u00b7 JURIS JULIAN"
+    tb = draw.textbbox((0, 0), top_label, font=f_top)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    draw.text(
+        (cx - tw / 2 - tb[0], top_y + (top_h - th) / 2 - tb[1]),
+        top_label,
+        fill=ink,
+        font=f_top,
+    )
 
-    draw.line([(24, 270), (W - 24, 270)], fill=divider_col, width=1)
-    draw.text((24, 283), footer_left, fill=foot_left_col, font=f_foot_b)
-    fb = draw.textbbox((24, 283), footer_left, font=f_foot_b)
-    draw.text((fb[2] + 8, 284), footer_right, fill=foot_right_col, font=f_foot)
+    # 6. Bottom verification ribbon pill: [vector check] 3-GATE VERIFIED [vector 4-point star]
+    bot_w, bot_h = 312 * S, 44 * S
+    bot_x = cx - bot_w // 2
+    bot_y = 406 * S
+    draw.rounded_rectangle(
+        [bot_x, bot_y, bot_x + bot_w, bot_y + bot_h],
+        radius=22 * S,
+        fill=ribbon_fill,
+        outline=ground,
+        width=int(3.5 * S),
+    )
+    f_bot = load_mono_font(16 * S, bold=True)
+    bot_label = "3-GATE VERIFIED"
+    bb = draw.textbbox((0, 0), bot_label, font=f_bot)
+    bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+    check_w = 14 * S
+    star_w = 14 * S
+    gap = 11 * S
+    total_w = check_w + gap + bw + gap + star_w
+    start_x = cx - total_w / 2
+    mid_y = bot_y + bot_h / 2
 
-    return img
+    # Geometric vector checkmark (left)
+    ck_x = start_x
+    draw.line(
+        [
+            (ck_x, mid_y + 1 * S),
+            (ck_x + 4.5 * S, mid_y + 5.5 * S),
+            (ck_x + 13 * S, mid_y - 5.5 * S),
+        ],
+        fill=(255, 255, 255, 255),
+        width=int(2.8 * S),
+        joint="curve",
+    )
+    # Centered label
+    text_x = start_x + check_w + gap
+    draw.text(
+        (text_x - bb[0], mid_y - bh / 2 - bb[1]),
+        bot_label,
+        fill=(255, 255, 255, 255),
+        font=f_bot,
+    )
+    # Geometric vector 4-point star (right)
+    star_cx = text_x + bw + gap + star_w / 2
+    draw.polygon(_star4_points(star_cx, mid_y, 7.2 * S, 2.5 * S), fill=(255, 255, 255, 255))
+
+    return img.resize((512, 512), Image.Resampling.LANCZOS)
 
 
 julian_sticker = load_trimmed_square_sticker(assets_dir / "julian-sticker.png")
 julia_sticker = load_trimmed_square_sticker(assets_dir / "julia-sticker.png")
 
+
+def emit_canonical_seals(dest_dir: Path) -> None:
+    julian_light = build_seal_png(julian_sticker, "light", "julian")
+    julian_dark = build_seal_png(julian_sticker, "dark", "julian")
+    julia_light = build_seal_png(julia_sticker, "light", "julia")
+    julia_dark = build_seal_png(julia_sticker, "dark", "julia")
+    # Light-identity persona contract: default seal.png = LIGHT, plus explicit -light/-dark & dual-variant twins
+    seal_outputs = {
+        "seal.png": julian_light,
+        "seal-light.png": julian_light,
+        "seal-dark.png": julian_dark,
+        "seal-julian.png": julian_light,
+        "seal-julian-light.png": julian_light,
+        "seal-julian-dark.png": julian_dark,
+        "seal-julia.png": julia_light,
+        "seal-julia-light.png": julia_light,
+        "seal-julia-dark.png": julia_dark,
+    }
+    for fname, im in seal_outputs.items():
+        im.save(dest_dir / fname, format="PNG", optimize=True)
+
+
 if mode == "thumbs":
     save_scaled_png(julian_sticker, out_dir / "julian-72.png", 72)
     save_scaled_png(julian_sticker, out_dir / "julian-168.png", 168)
-    save_scaled_png(julian_sticker, out_dir / "julian-200.png", 200)
     save_scaled_png(julian_sticker, out_dir / "julian-320.png", 320)
     save_scaled_png(julia_sticker, out_dir / "julia-72.png", 72)
-    save_scaled_png(julia_sticker, out_dir / "julia-200.png", 200)
     save_scaled_png(julia_sticker, out_dir / "julia-320.png", 320)
+    emit_canonical_seals(out_dir)
 elif mode == "derived":
-    outputs = {
+    badge_outputs = {
         "badge.png": build_badge_png(julian_sticker, "light", "julian"),
         "badge-dark.png": build_badge_png(julian_sticker, "dark", "julian"),
         "badge-julia.png": build_badge_png(julia_sticker, "light", "julia"),
         "badge-julia-dark.png": build_badge_png(julia_sticker, "dark", "julia"),
-        "seal.png": build_seal_png(julian_sticker, "light", "julian"),
-        "seal-dark.png": build_seal_png(julian_sticker, "dark", "julian"),
-        "seal-julia.png": build_seal_png(julia_sticker, "light", "julia"),
-        "seal-julia-dark.png": build_seal_png(julia_sticker, "dark", "julia"),
     }
-    for fname, im in outputs.items():
+    for fname, im in badge_outputs.items():
         im.save(out_dir / fname, format="PNG", optimize=True)
+    emit_canonical_seals(out_dir)
 else:
     raise SystemExit(f"Unknown compositor mode: {mode}")
 `;
@@ -489,35 +604,18 @@ function svgBadge(themeKey, persona, portraitUri) {
 `;
 }
 
-function svgSeal(themeKey, persona, portraitUri) {
+function svgSeal(themeKey, persona, sealPngUri) {
   const t = THEMES[themeKey];
   const isJulia = persona === 'julia';
-  const personaTag = isJulia ? 'JULIA' : 'JULIAN';
-  const accent = isJulia ? t.brass : t.crimson;
-  const pillBg = isJulia ? t.brassSoft : t.crimsonSoft;
+  const personaTag = isJulia ? 'Juris Julia' : 'Juris Julian';
   const titleText = escapeXml(`RedLine ${personaTag} Pre-Flight Verification Seal (${t.name})`);
-  const fontSerif = escapeXml(FONT_SERIF);
-  const fontSans = escapeXml(FONT_SANS);
-  const fontMono = escapeXml(FONT_MONO);
+  const ariaText = escapeXml(
+    `RedLine ${personaTag} — 3-Gate Pre-Flight Verified Serrated Tax-Stamp Medallion (${t.name})`
+  );
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 316" width="660" height="316" role="img" aria-label="${titleText}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="${ariaText}">
   <title>${titleText}</title>
-  <rect x="2" y="2" width="656" height="312" rx="24" fill="${escapeXml(t.bg)}" stroke="${escapeXml(accent)}" stroke-width="3"/>
-  <rect x="8" y="8" width="644" height="300" rx="20" fill="${escapeXml(t.bgPanel)}" stroke="${escapeXml(t.border)}" stroke-width="1"/>
-  <rect x="14" y="14" width="632" height="42" rx="14" fill="${escapeXml(t.headerBg)}"/>
-  <text x="30" y="40" fill="${escapeXml(themeKey === 'light' ? t.ink : accent)}" font-family="${fontMono}" font-size="14" font-weight="700" letter-spacing="1.2">${escapeXml('✦  PRE-FLIGHT VERIFIED WITH REDLINE')}</text>
-  <circle cx="622" cy="35" r="10" fill="${escapeXml(accent)}"/>
-  ${xmlComment(`Scaled Option B Juris ${personaTag} hero portrait`)}
-  <image href="${escapeXml(portraitUri)}" x="14" y="72" width="164" height="164" preserveAspectRatio="xMidYMid meet"/>
-  <text x="188" y="92" fill="${escapeXml(t.ink)}" font-family="${fontSerif}" font-size="20" font-weight="700" letter-spacing="0.8">${escapeXml(`JURIS ${personaTag} PRE-FLIGHT VERIFIED`)}</text>
-  <text x="188" y="120" fill="${escapeXml(t.ink)}" font-family="${fontSans}" font-size="12.5"><tspan fill="${escapeXml(t.check)}" font-weight="700">✓</tspan> Policy-Matches-Code: telemetry, SDKs &amp; policies synced</text>
-  <text x="188" y="145" fill="${escapeXml(t.ink)}" font-family="${fontSans}" font-size="12.5"><tspan fill="${escapeXml(t.check)}" font-weight="700">✓</tspan> License-Clean: SPDX &amp; attribution notices verified</text>
-  <text x="188" y="170" fill="${escapeXml(t.ink)}" font-family="${fontSans}" font-size="12.5"><tspan fill="${escapeXml(t.check)}" font-weight="700">✓</tspan> Regulatory-Ready: consent, delete &amp; store gates wired</text>
-  <text x="188" y="195" fill="${escapeXml(t.ink)}" font-family="${fontSans}" font-size="12.5"><tspan fill="${escapeXml(t.check)}" font-weight="700">✓</tspan> Pre-Flight Rigor: fail-closed guard, not legal advice</text>
-  <rect x="188" y="212" width="448" height="38" rx="10" fill="${escapeXml(pillBg)}" stroke="${escapeXml(accent)}" stroke-width="2"/>
-  <text x="412" y="236" text-anchor="middle" fill="${escapeXml(accent)}" font-family="${fontMono}" font-size="12" font-weight="700" letter-spacing="0.8">${escapeXml('VERIFIED: POLICY-CLEAN · LICENSE-CLEAN · REG-READY')}</text>
-  <line x1="24" y1="270" x2="636" y2="270" stroke="${escapeXml(t.border)}" stroke-width="1"/>
-  <text x="24" y="294" fill="${escapeXml(accent)}" font-family="${fontMono}" font-size="12.5" font-weight="700">${escapeXml(`redline / juris-${persona}`)}<tspan fill="${escapeXml(t.muted)}" font-family="${fontSans}" font-weight="400">${escapeXml('  ·  Pre-flight compliance before you ship')}</tspan></text>
+  <image href="${escapeXml(sealPngUri)}" x="0" y="0" width="512" height="512"/>
 </svg>
 `;
 }
@@ -538,11 +636,14 @@ export function buildAllSvgs() {
     runPortraitCompositor('thumbs', assetsDir, tmpDir);
     const julian72 = pngDataUri(path.join(tmpDir, 'julian-72.png'));
     const julian168 = pngDataUri(path.join(tmpDir, 'julian-168.png'));
-    const julian200 = pngDataUri(path.join(tmpDir, 'julian-200.png'));
     const julian320 = pngDataUri(path.join(tmpDir, 'julian-320.png'));
     const julia72 = pngDataUri(path.join(tmpDir, 'julia-72.png'));
-    const julia200 = pngDataUri(path.join(tmpDir, 'julia-200.png'));
     const julia320 = pngDataUri(path.join(tmpDir, 'julia-320.png'));
+
+    const sealJulianLight = pngDataUri(path.join(tmpDir, 'seal.png'));
+    const sealJulianDark = pngDataUri(path.join(tmpDir, 'seal-dark.png'));
+    const sealJuliaLight = pngDataUri(path.join(tmpDir, 'seal-julia.png'));
+    const sealJuliaDark = pngDataUri(path.join(tmpDir, 'seal-julia-dark.png'));
 
     // Portrait-Derived Logos (Light & Dark)
     emit('assets/logo.svg', svgLogo('light', julian168));
@@ -560,11 +661,17 @@ export function buildAllSvgs() {
     emit('assets/badge-julia.svg', svgBadge('light', 'julia', julia72));
     emit('assets/badge-julia-dark.svg', svgBadge('dark', 'julia', julia72));
 
-    // Portrait-Derived Verification Seals (Julian & Julia, Light & Dark)
-    emit('assets/seal.svg', svgSeal('light', 'julian', julian200));
-    emit('assets/seal-dark.svg', svgSeal('dark', 'julian', julian200));
-    emit('assets/seal-julia.svg', svgSeal('light', 'julia', julia200));
-    emit('assets/seal-julia-dark.svg', svgSeal('dark', 'julia', julia200));
+    // Canonical 512x512 Serrated Tax-Stamp Verification Seals (exact PNG/SVG parity)
+    // Light-identity default: seal.svg = LIGHT, plus explicit -light/-dark & dual-variant twins
+    emit('assets/seal.svg', svgSeal('light', 'julian', sealJulianLight));
+    emit('assets/seal-light.svg', svgSeal('light', 'julian', sealJulianLight));
+    emit('assets/seal-dark.svg', svgSeal('dark', 'julian', sealJulianDark));
+    emit('assets/seal-julian.svg', svgSeal('light', 'julian', sealJulianLight));
+    emit('assets/seal-julian-light.svg', svgSeal('light', 'julian', sealJulianLight));
+    emit('assets/seal-julian-dark.svg', svgSeal('dark', 'julian', sealJulianDark));
+    emit('assets/seal-julia.svg', svgSeal('light', 'julia', sealJuliaLight));
+    emit('assets/seal-julia-light.svg', svgSeal('light', 'julia', sealJuliaLight));
+    emit('assets/seal-julia-dark.svg', svgSeal('dark', 'julia', sealJuliaDark));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -587,7 +694,7 @@ export function buildDerivedPortraitAssets() {
   emit('assets/logo.png', fs.readFileSync(path.join(assetsDir, 'julian.png')));
   emit('assets/logo-dark.png', fs.readFileSync(path.join(assetsDir, 'julian-dark.png')));
 
-  // Portrait-Composited Badges (912x56) & Seals (660x316) for Julian & Julia (Light & Dark)
+  // Portrait-Composited Badges (912x56) & Canonical 512x512 Serrated Tax-Stamp Seals
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redline-assets-'));
   try {
     runPortraitCompositor('derived', assetsDir, tmpDir);
@@ -597,8 +704,13 @@ export function buildDerivedPortraitAssets() {
       'badge-julia.png',
       'badge-julia-dark.png',
       'seal.png',
+      'seal-light.png',
       'seal-dark.png',
+      'seal-julian.png',
+      'seal-julian-light.png',
+      'seal-julian-dark.png',
       'seal-julia.png',
+      'seal-julia-light.png',
       'seal-julia-dark.png',
     ];
     for (const name of renderedNames) {

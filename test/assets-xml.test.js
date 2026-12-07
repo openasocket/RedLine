@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 
@@ -262,7 +263,7 @@ test('every assets/*.svg is well-formed XML with clean comments and Windows/Linu
     .filter((f) => f.endsWith('.svg'))
     .sort();
 
-  assert.equal(svgFiles.length, 14, `expected 14 SVG assets in assets/, found ${svgFiles.length}`);
+  assert.equal(svgFiles.length, 19, `expected 19 SVG assets in assets/, found ${svgFiles.length}`);
 
   for (const file of svgFiles) {
     const absPath = path.join(ASSETS_DIR, file);
@@ -285,20 +286,22 @@ test('every assets/*.svg is well-formed XML with clean comments and Windows/Linu
       );
     }
 
-    // Verify Windows & Linux cross-platform font fallbacks
-    assert.ok(content.includes('Segoe UI'), `${file}: missing Windows font fallback (Segoe UI)`);
-    assert.ok(
-      content.includes('Liberation Sans') && content.includes('DejaVu Sans'),
-      `${file}: missing Linux sans-serif fallbacks (Liberation Sans / DejaVu Sans)`
-    );
-    assert.ok(
-      content.includes('Liberation Serif') && content.includes('DejaVu Serif'),
-      `${file}: missing Linux serif fallbacks (Liberation Serif / DejaVu Serif)`
-    );
+    // Verify Windows & Linux cross-platform font fallbacks on vector text-bearing SVGs
+    if (content.includes('<text')) {
+      assert.ok(content.includes('Segoe UI'), `${file}: missing Windows font fallback (Segoe UI)`);
+      assert.ok(
+        content.includes('Liberation Sans') && content.includes('DejaVu Sans'),
+        `${file}: missing Linux sans-serif fallbacks (Liberation Sans / DejaVu Sans)`
+      );
+      assert.ok(
+        content.includes('Liberation Serif') && content.includes('DejaVu Serif'),
+        `${file}: missing Linux serif fallbacks (Liberation Serif / DejaVu Serif)`
+      );
+    }
 
-    // Every brand SVG must embed a scaled hero portrait PNG (no illustrative clip-art icons)
+    // Every brand SVG must embed a scaled hero portrait or canonical seal PNG (no clip-art icons)
     const imgMatch = content.match(/<image\s+href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);
-    assert.ok(imgMatch, `${file}: must embed a scaled hero portrait PNG via <image href="data:image/png;base64,...">`);
+    assert.ok(imgMatch, `${file}: must embed a portrait/seal PNG via <image href="data:image/png;base64,...">`);
     const decoded = Buffer.from(imgMatch[1], 'base64');
     assert.equal(
       decoded.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
@@ -372,4 +375,103 @@ test('scripts/build-assets.mjs exports escapeXml, xmlComment, font stacks, and b
   assert.ok(mod.FONT_MONO.includes('Consolas'));
   assert.ok(mod.FONT_MONO.includes('Liberation Mono'));
   assert.ok(mod.FONT_MONO.includes('DejaVu Sans Mono'));
+});
+
+function inspectPngMetadata(buf, label) {
+  assert.equal(
+    buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    true,
+    `${label}: invalid PNG signature`
+  );
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  const idatChunks = [];
+  while (offset + 8 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    const data = buf.subarray(dataStart, dataEnd);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  assert.equal(bitDepth, 8, `${label}: expected 8-bit PNG`);
+  assert.equal(colorType, 6, `${label}: expected RGBA (colorType=6) PNG`);
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  // First pixel (0, 0) in scanline 0: filter byte at 0, RGBA at 1..4 (Sub/Up/Avg/Paeth with 0 neighbors all decode pixel 0 directly)
+  const cornerAlpha = raw[4];
+  return { width, height, cornerAlpha };
+}
+
+test('canonical 512x512 serrated tax-stamp verification seals enforce PNG/SVG parity, transparency, and light-identity polarity', () => {
+  const sealNames = [
+    'seal',
+    'seal-light',
+    'seal-dark',
+    'seal-julian',
+    'seal-julian-light',
+    'seal-julian-dark',
+    'seal-julia',
+    'seal-julia-light',
+    'seal-julia-dark',
+  ];
+
+  const pngByName = new Map();
+  for (const name of sealNames) {
+    const pngPath = path.join(ASSETS_DIR, `${name}.png`);
+    const svgPath = path.join(ASSETS_DIR, `${name}.svg`);
+    assert.equal(fs.existsSync(pngPath), true, `Missing ${name}.png`);
+    assert.equal(fs.existsSync(svgPath), true, `Missing ${name}.svg`);
+
+    const pngBuf = fs.readFileSync(pngPath);
+    const svgText = fs.readFileSync(svgPath, 'utf8');
+    pngByName.set(name, pngBuf);
+
+    // 512x512 RGBA with transparent outer canvas outside the serrated teeth
+    const meta = inspectPngMetadata(pngBuf, `${name}.png`);
+    assert.equal(meta.width, 512, `${name}.png must be 512px wide`);
+    assert.equal(meta.height, 512, `${name}.png must be 512px tall`);
+    assert.equal(meta.cornerAlpha, 0, `${name}.png must have transparent outer canvas (alpha=0 at 0,0)`);
+
+    // Exact 512x512 viewBox + lossless paired PNG parity inside SVG
+    assert.ok(
+      svgText.includes('viewBox="0 0 512 512"') &&
+        svgText.includes('width="512"') &&
+        svgText.includes('height="512"'),
+      `${name}.svg must declare viewBox="0 0 512 512" width="512" height="512"`
+    );
+    const imgMatch = svgText.match(
+      /<image\s+href="data:image\/png;base64,([A-Za-z0-9+/=]+)"\s+x="0"\s+y="0"\s+width="512"\s+height="512"\s*\/>/
+    );
+    assert.ok(imgMatch, `${name}.svg must embed full 512x512 paired PNG`);
+    const embeddedPng = Buffer.from(imgMatch[1], 'base64');
+    assert.equal(
+      embeddedPng.equals(pngBuf),
+      true,
+      `${name}.svg embedded PNG must match assets/${name}.png byte-for-byte`
+    );
+  }
+
+  // Light-identity polarity & dual-variant contract
+  assert.equal(pngByName.get('seal').equals(pngByName.get('seal-light')), true, 'seal.png must equal seal-light.png (LIGHT default)');
+  assert.equal(pngByName.get('seal').equals(pngByName.get('seal-julian')), true, 'seal.png must equal seal-julian.png');
+  assert.equal(pngByName.get('seal').equals(pngByName.get('seal-julian-light')), true, 'seal.png must equal seal-julian-light.png');
+  assert.equal(pngByName.get('seal-dark').equals(pngByName.get('seal-julian-dark')), true, 'seal-dark.png must equal seal-julian-dark.png');
+  assert.equal(pngByName.get('seal-julia').equals(pngByName.get('seal-julia-light')), true, 'seal-julia.png must equal seal-julia-light.png');
+
+  assert.equal(pngByName.get('seal').equals(pngByName.get('seal-dark')), false, 'light and dark Julian seals must differ');
+  assert.equal(pngByName.get('seal-julia').equals(pngByName.get('seal-julia-dark')), false, 'light and dark Julia seals must differ');
+  assert.equal(pngByName.get('seal').equals(pngByName.get('seal-julia')), false, 'Julian and Julia seals must differ');
 });
