@@ -176,7 +176,7 @@ node scripts/install-all.js --pull
 node scripts/install-all.js --harness antigravity --antigravity-mode=skills   # alias: --antigravity-skills
 node scripts/install-all.js --harness antigravity --antigravity-mode=agents   # alias: --antigravity-agents
 
-# Optional SlopTimize (`st`) and RustyGraphify graph-navigation policy (persisted to ${XDG_CONFIG_HOME:-~/.config}/redline/config.json)
+# Optional SlopTimize (`st`) and CrewGraph (`crew-graph`) graph-navigation policy (persisted to ${XDG_CONFIG_HOME:-~/.config}/redline/config.json)
 node scripts/install-all.js --sloptimize=auto --graph-nav=auto
 node scripts/install-all.js --no-sloptimize --no-graph-nav
 ```
@@ -260,8 +260,9 @@ node engine/web-rules-blob.js --out .local/redline-web/web-privacy-rules.json
 node engine/web-scanner.js http://localhost:3000
 node engine/web-scanner.js https://your-authorized-site.example --authorized --format sarif --out .local/redline-web/scan.sarif
 
-# Check optional local SBOM/license/browser CLI readiness (never auto-installed)
+# Check optional local SBOM/license/graph/browser CLI readiness (never auto-installed)
 node scripts/install-tools.js --check --json
+node scripts/install-tools.js --category graph                # optional standalone crew-graph (yields to crew-flashmob when installed)
 node scripts/install-tools.js --category web                  # optional Playwright install
 ```
 

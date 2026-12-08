@@ -1,6 +1,7 @@
 'use strict';
 // Configurable tri-state tooling policy (auto | enabled | disabled) for
-// SlopTimize (`st`) token savings and RustyGraphify codebase graph navigation.
+// SlopTimize (`st`) token savings and CrewGraph (`crew-graph`) codebase graph
+// navigation with Option A CrewFlashMob ownership handoff.
 // Zero external dependencies (Node >=18 built-ins only), pure filesystem/PATH
 // checks (< 1 ms), O_NOFOLLOW symlink guards, and symbolic prompt references
 // (keeping raw host paths out of censored prompt DTOs per INV-13).
@@ -11,6 +12,7 @@ const path = require('path');
 const {
   atomicWriteFileSafe,
   assertNoSymlinkAncestors,
+  assertRealOrMissingNoSymlink,
   isPlainObject,
   readJsonObjectSafe,
   readRegularFileSafe,
@@ -21,8 +23,26 @@ const SAFE_WINDOWS_PATHEXT = Object.freeze(['.EXE', '.CMD', '.BAT', '.COM']);
 const SAFE_WINDOWS_PATHEXT_SET = new Set(SAFE_WINDOWS_PATHEXT);
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_PROMPT_BYTES = 64 * 1024;
+const MAX_OWNER_FILE_BYTES = 16 * 1024;
+const MAX_GRAPH_FILE_BYTES = 8 * 1024 * 1024;
 const CONTROL_CHARS_RE = /[\0\r\n]/;
 const TRAVERSAL_SEG_RE = /(?:^|[\\/])\.\.(?:$|[\\/])/;
+const OWNER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+const GRAPH_OWNER_SCHEMA_VERSION = 1;
+const FLASHMOB_OWNER = 'crew-flashmob';
+const REDLINE_GRAPH_OWNER = 'redline';
+const CREW_GRAPH_BINARY = 'crew-graph';
+const CREW_GRAPH_REPO = 'openasocket/crew-graph';
+const CREW_GRAPH_REPO_URL = `https://github.com/${CREW_GRAPH_REPO}`;
+const CREW_GRAPH_STORE_REL = '.crew/graph.json';
+const LEGACY_PROPELLER_STORE_REL = '.propellerhead-graph/graph.json';
+const LEGACY_RUSTY_STORE_REL = 'rustygraphify-out/graph.json';
+const GRAPH_STORE_CANDIDATES = Object.freeze([
+  Object.freeze({ rel: CREW_GRAPH_STORE_REL, source: 'crew-graph', readOnlyLegacy: false }),
+  Object.freeze({ rel: LEGACY_PROPELLER_STORE_REL, source: 'propeller-graph', readOnlyLegacy: true }),
+  Object.freeze({ rel: LEGACY_RUSTY_STORE_REL, source: 'rustygraphify', readOnlyLegacy: true }),
+]);
 
 function normalizeToolingMode(raw, flagName = 'tooling mode') {
   if (raw === undefined || raw === null || raw === '') return 'auto';
@@ -325,6 +345,345 @@ function findExecutableOnPath(cmdName, env = process.env, platform = process.pla
   return null;
 }
 
+function isValidOwnerId(raw) {
+  return typeof raw === 'string' && OWNER_ID_RE.test(raw.trim());
+}
+
+function resolveGraphOwnerPath(env = process.env, homeDir = null, crewConfigDir = null) {
+  const configDir = crewConfigDir && typeof crewConfigDir === 'string' && crewConfigDir.trim()
+    ? path.resolve(crewConfigDir.trim())
+    : resolveCrewConfigDir(env, homeDir);
+  return {
+    configDir,
+    ownerPath: path.join(configDir, 'graph-owner.json'),
+  };
+}
+
+function readGraphOwner(options = {}) {
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || null;
+  const { ownerPath } = resolveGraphOwnerPath(env, homeDir, options.crewConfigDir || null);
+
+  assertNoSymlinkAncestors(path.dirname(ownerPath), 'graph-owner.json');
+  const st = assertRealOrMissingNoSymlink(ownerPath, 'graph-owner.json');
+  if (!st || !st.isFile()) {
+    return {
+      exists: false,
+      owner: null,
+      ownedByFlashmob: false,
+      version: null,
+      binary: CREW_GRAPH_BINARY,
+      storePath: CREW_GRAPH_STORE_REL,
+      repoUrl: CREW_GRAPH_REPO_URL,
+      updatedAt: null,
+      ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+    };
+  }
+
+  let parsed = null;
+  try {
+    const raw = readRegularFileSafe(ownerPath, {
+      maxBytes: MAX_OWNER_FILE_BYTES,
+      encoding: 'utf8',
+      label: 'graph-owner.json',
+    });
+    const decoded = JSON.parse(raw);
+    if (isPlainObject(decoded)) parsed = decoded;
+  } catch (err) {
+    if (err && err.code === 'SYMLINK_REJECTED') throw err;
+    parsed = null;
+  }
+
+  if (!parsed) {
+    return {
+      exists: true,
+      owner: null,
+      ownedByFlashmob: false,
+      version: null,
+      binary: CREW_GRAPH_BINARY,
+      storePath: CREW_GRAPH_STORE_REL,
+      repoUrl: CREW_GRAPH_REPO_URL,
+      updatedAt: null,
+      ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+      invalid: true,
+    };
+  }
+
+  const owner = isValidOwnerId(parsed.owner) ? parsed.owner.trim() : null;
+  return {
+    exists: true,
+    owner,
+    ownedByFlashmob: owner === FLASHMOB_OWNER,
+    version: typeof parsed.version === 'string' ? parsed.version : null,
+    binary: typeof parsed.binary === 'string' ? parsed.binary : CREW_GRAPH_BINARY,
+    storePath: typeof parsed.storePath === 'string' ? parsed.storePath : CREW_GRAPH_STORE_REL,
+    repoUrl: typeof parsed.repoUrl === 'string' ? parsed.repoUrl : CREW_GRAPH_REPO_URL,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+  };
+}
+
+function parseCodeGraphObject(parsed) {
+  if (!isPlainObject(parsed)) return null;
+  const owner = isValidOwnerId(parsed.owner) ? parsed.owner.trim() : null;
+  const schema = typeof parsed.schema === 'string' ? parsed.schema : null;
+  const summary = isPlainObject(parsed.summary)
+    ? parsed.summary
+    : (isPlainObject(parsed.stats) ? parsed.stats : null);
+
+  const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
+  const nodes = [];
+  for (const n of rawNodes) {
+    if (!isPlainObject(n)) continue;
+    const file = typeof n.file === 'string'
+      ? n.file
+      : (typeof n.source_file === 'string'
+        ? n.source_file
+        : (typeof n.path === 'string' ? n.path : null));
+    const id = typeof n.id === 'string' ? n.id : (file || null);
+    if (!id && !file) continue;
+    nodes.push({
+      id,
+      file,
+      label: typeof n.label === 'string' ? n.label : null,
+      language: typeof n.language === 'string' ? n.language : null,
+    });
+  }
+
+  const rawEdges = Array.isArray(parsed.edges)
+    ? parsed.edges
+    : (Array.isArray(parsed.links) ? parsed.links : []);
+  const edges = [];
+  for (const e of rawEdges) {
+    if (!isPlainObject(e)) continue;
+    const from = typeof e.from === 'string'
+      ? e.from
+      : (typeof e.source === 'string' ? e.source : null);
+    const to = typeof e.to === 'string'
+      ? e.to
+      : (typeof e.target === 'string' ? e.target : null);
+    if (!from || !to) continue;
+    edges.push({
+      from,
+      to,
+      kind: typeof e.kind === 'string'
+        ? e.kind
+        : (typeof e.relation === 'string' ? e.relation : null),
+    });
+  }
+
+  const nodeCount = summary && Number.isInteger(summary.nodeCount)
+    ? summary.nodeCount
+    : nodes.length;
+  const edgeCount = summary && Number.isInteger(summary.edgeCount)
+    ? summary.edgeCount
+    : edges.length;
+
+  return {
+    schema,
+    owner,
+    summary,
+    nodes,
+    edges,
+    nodeCount,
+    edgeCount,
+  };
+}
+
+function inspectRepoGraph(cwd = process.cwd(), options = {}) {
+  const resolvedCwd = path.resolve(cwd || process.cwd());
+  const strictSymlink = Boolean(options.strictSymlink);
+  const includeGraph = Boolean(options.includeGraph);
+
+  for (const cand of GRAPH_STORE_CANDIDATES) {
+    const full = path.join(resolvedCwd, ...cand.rel.split('/'));
+    let st;
+    try {
+      assertNoSymlinkAncestors(path.dirname(full), cand.rel, resolvedCwd);
+      st = assertRealOrMissingNoSymlink(full, cand.rel);
+    } catch (err) {
+      if (strictSymlink) throw err;
+      continue;
+    }
+    if (!st || !st.isFile()) continue;
+
+    let parsedGraph = null;
+    if (st.size > 0 && st.size <= MAX_GRAPH_FILE_BYTES) {
+      try {
+        const raw = readRegularFileSafe(full, {
+          maxBytes: MAX_GRAPH_FILE_BYTES,
+          encoding: 'utf8',
+          label: cand.rel,
+        });
+        parsedGraph = parseCodeGraphObject(JSON.parse(raw));
+      } catch (err) {
+        if (strictSymlink && err && err.code === 'SYMLINK_REJECTED') throw err;
+        parsedGraph = null;
+      }
+    }
+
+    const result = {
+      present: true,
+      path: cand.rel,
+      source: cand.source,
+      readOnlyLegacy: cand.readOnlyLegacy,
+      owner: parsedGraph ? parsedGraph.owner : null,
+      schema: parsedGraph ? parsedGraph.schema : null,
+      nodeCount: parsedGraph ? parsedGraph.nodeCount : null,
+      edgeCount: parsedGraph ? parsedGraph.edgeCount : null,
+      summary: parsedGraph ? parsedGraph.summary : null,
+      bytes: st.size,
+    };
+    if (includeGraph) {
+      result.graph = parsedGraph;
+    }
+    return result;
+  }
+
+  const missing = {
+    present: false,
+    path: null,
+    source: 'none',
+    readOnlyLegacy: false,
+    owner: null,
+    schema: null,
+    nodeCount: null,
+    edgeCount: null,
+    summary: null,
+    bytes: 0,
+  };
+  if (includeGraph) {
+    missing.graph = null;
+  }
+  return missing;
+}
+
+function readCodeGraph(cwd = process.cwd(), options = {}) {
+  return inspectRepoGraph(cwd, {
+    ...options,
+    includeGraph: true,
+    strictSymlink: options.strictSymlink !== false,
+  });
+}
+
+function resolveGraphOwnership(options = {}) {
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || null;
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const strictSymlink = Boolean(options.strictSymlink);
+
+  let globalOwner = null;
+  let symlinkRejected = false;
+  try {
+    globalOwner = readGraphOwner({
+      env,
+      homeDir,
+      crewConfigDir: options.crewConfigDir || null,
+    });
+  } catch (err) {
+    if (strictSymlink || !err || err.code !== 'SYMLINK_REJECTED') throw err;
+    symlinkRejected = true;
+    globalOwner = {
+      exists: true,
+      owner: null,
+      ownedByFlashmob: false,
+      ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+      symlinkRejected: true,
+    };
+  }
+
+  const repoGraph = options.repoGraph || inspectRepoGraph(cwd, { strictSymlink });
+  const repoOwnedByFlashmob = Boolean(
+    repoGraph &&
+    repoGraph.present &&
+    repoGraph.path === CREW_GRAPH_STORE_REL &&
+    repoGraph.owner === FLASHMOB_OWNER
+  );
+  const ownedByFlashmob = Boolean((globalOwner && globalOwner.ownedByFlashmob) || repoOwnedByFlashmob);
+  const canWrite = !ownedByFlashmob && !symlinkRejected;
+
+  let owner = REDLINE_GRAPH_OWNER;
+  let ownerSource = 'solo-default';
+  if (globalOwner && globalOwner.ownedByFlashmob) {
+    owner = FLASHMOB_OWNER;
+    ownerSource = 'crew-config';
+  } else if (repoOwnedByFlashmob) {
+    owner = FLASHMOB_OWNER;
+    ownerSource = 'repo-graph';
+  } else if (globalOwner && globalOwner.owner) {
+    owner = globalOwner.owner;
+    ownerSource = 'crew-config';
+  } else if (repoGraph && repoGraph.present && repoGraph.owner) {
+    owner = repoGraph.owner;
+    ownerSource = 'repo-graph';
+  }
+
+  return {
+    schemaVersion: GRAPH_OWNER_SCHEMA_VERSION,
+    owner,
+    ownedByFlashmob,
+    canWrite,
+    symlinkRejected,
+    ownerSource,
+    ownerFile: '$CREW_CONFIG_DIR/graph-owner.json',
+    storePath: (repoGraph && repoGraph.path) || CREW_GRAPH_STORE_REL,
+    buildCommand: ownedByFlashmob
+      ? 'crew-flashmob graph build'
+      : `crew-graph build --json --owner ${REDLINE_GRAPH_OWNER} --respect-owner`,
+    refreshCommand: ownedByFlashmob
+      ? 'crew-flashmob graph refresh'
+      : `crew-graph build --json --owner ${REDLINE_GRAPH_OWNER} --respect-owner`,
+  };
+}
+
+function getCrewGraphBuildArgs(options = {}) {
+  const ownership = options.ownership || resolveGraphOwnership(options);
+  if (!ownership.canWrite) return null;
+  return ['build', '--json', '--owner', REDLINE_GRAPH_OWNER, '--respect-owner'];
+}
+
+function isRegularExecutableNoSymlink(filePath, platform = process.platform) {
+  try {
+    const resolved = path.resolve(filePath);
+    assertNoSymlinkAncestors(path.dirname(resolved), 'crew-graph binary');
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    if (platform !== 'win32') {
+      fs.accessSync(resolved, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findCrewGraphBinary(env = process.env, options = {}) {
+  const platform = options.platform || process.platform;
+  const fromPath = findExecutableOnPath(CREW_GRAPH_BINARY, env, platform);
+  if (fromPath) return fromPath;
+  if (options.includeDefaultDirs === false) return null;
+
+  const isWin = platform === 'win32';
+  const names = isWin ? [`${CREW_GRAPH_BINARY}.exe`, CREW_GRAPH_BINARY] : [CREW_GRAPH_BINARY];
+  const home = resolveHomeDir(env, options.homeDir || null);
+  const crewDir = resolveCrewConfigDir(env, options.homeDir || null);
+  const dirs = [
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(crewDir, 'bin'),
+  ];
+
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isRegularExecutableNoSymlink(candidate, platform)) {
+        return path.resolve(candidate);
+      }
+    }
+  }
+  return null;
+}
+
 function evaluateToolingRuntime(options = {}) {
   const env = options.env || process.env;
   const cwd = path.resolve(options.cwd || process.cwd());
@@ -335,9 +694,18 @@ function evaluateToolingRuntime(options = {}) {
   });
 
   const stBinary = findExecutableOnPath('st', env);
+  const crewGraphBinary = findCrewGraphBinary(env, { homeDir: options.homeDir || null });
+  const propellerGraphBinary = findExecutableOnPath('propeller-graph', env);
   const rustygraphifyBinary = findExecutableOnPath('rustygraphify', env);
-  const localGraphPath = path.join(cwd, 'rustygraphify-out', 'graph.json');
-  const hasLocalGraph = fs.existsSync(localGraphPath);
+  const repoGraph = inspectRepoGraph(cwd);
+  const ownership = resolveGraphOwnership({
+    env,
+    homeDir: options.homeDir || null,
+    crewConfigDir: options.crewConfigDir || null,
+    cwd,
+    repoGraph,
+  });
+  const hasLocalGraph = repoGraph.present;
   const hasServerConfig = Boolean(env && env.SLOP_SERVER_URL && String(env.SLOP_SERVER_URL).trim()) ||
     fs.existsSync(path.join(cwd, '.sloptimize'));
 
@@ -352,7 +720,7 @@ function evaluateToolingRuntime(options = {}) {
     policy.graphNavigation === 'disabled' ||
     String((env && env.CREW_GRAPH_NAVIGATION_ENABLED) || '').trim() === '0';
 
-  const hasGraphBinary = Boolean(stBinary || rustygraphifyBinary);
+  const hasGraphBinary = Boolean(crewGraphBinary || stBinary || propellerGraphBinary || rustygraphifyBinary);
   const hasRepoGraph = hasLocalGraph || (Boolean(stBinary) && hasServerConfig);
   const graphNavigationActive = !graphDisabled && hasGraphBinary && hasRepoGraph;
 
@@ -372,8 +740,14 @@ function evaluateToolingRuntime(options = {}) {
       active: graphNavigationActive,
       disabled: graphDisabled,
       stAvailable: Boolean(stBinary),
+      crewGraphAvailable: Boolean(crewGraphBinary),
+      propellerGraphAvailable: Boolean(propellerGraphBinary),
       rustygraphifyAvailable: Boolean(rustygraphifyBinary),
       hasLocalGraph,
+      localGraphPath: repoGraph.path,
+      localGraphSource: repoGraph.source,
+      localGraphReadOnlyLegacy: repoGraph.readOnlyLegacy,
+      ownership,
       hasServerConfig,
       promptPath: graphNavigationActive ? policy.graphNavigationPromptPath : null,
     },
@@ -436,7 +810,15 @@ function buildToolingContextLine(evaluation) {
 
   if (gn) {
     if (gn.active) {
-      parts.push(`GraphNav=active(${gn.mode}): lazy-load $CREW_GRAPH_NAVIGATION_PROMPT for cross-file code analysis.`);
+      if (gn.ownership && gn.ownership.ownedByFlashmob) {
+        parts.push(
+          `GraphNav=active(${gn.mode},owner=crew-flashmob,read-only): read ${gn.localGraphPath || CREW_GRAPH_STORE_REL}; delegate rebuilds to crew-flashmob graph refresh; lazy-load $CREW_GRAPH_NAVIGATION_PROMPT.`
+        );
+      } else {
+        parts.push(
+          `GraphNav=active(${gn.mode},owner=${REDLINE_GRAPH_OWNER}): use crew-graph (--owner ${REDLINE_GRAPH_OWNER} --respect-owner); lazy-load $CREW_GRAPH_NAVIGATION_PROMPT for cross-file code analysis.`
+        );
+      }
     } else if (gn.disabled || gn.mode === 'disabled') {
       parts.push('GraphNav=disabled: skip graph tools; use ordinary search/reads.');
     }
@@ -449,17 +831,36 @@ function buildToolingContextLine(evaluation) {
 module.exports = {
   VALID_TOOLING_MODES,
   SAFE_WINDOWS_PATHEXT,
+  GRAPH_OWNER_SCHEMA_VERSION,
+  FLASHMOB_OWNER,
+  REDLINE_GRAPH_OWNER,
+  CREW_GRAPH_BINARY,
+  CREW_GRAPH_REPO,
+  CREW_GRAPH_REPO_URL,
+  CREW_GRAPH_STORE_REL,
+  LEGACY_PROPELLER_STORE_REL,
+  LEGACY_RUSTY_STORE_REL,
+  GRAPH_STORE_CANDIDATES,
   normalizeToolingMode,
   isTruthyFlag,
+  isValidOwnerId,
   resolveCrewConfigDir,
   resolveRedlineConfigPath,
+  resolveGraphOwnerPath,
   validatePromptFilePath,
   readLocalRedlineConfig,
   readCrewRegistryTooling,
+  readGraphOwner,
+  parseCodeGraphObject,
+  inspectRepoGraph,
+  readCodeGraph,
+  resolveGraphOwnership,
+  getCrewGraphBuildArgs,
   writeLocalRedlineToolingConfig,
   resolveToolingPolicy,
   resolveWindowsPathExts,
   findExecutableOnPath,
+  findCrewGraphBinary,
   evaluateToolingRuntime,
   formatShellCommand,
   loadLazyToolingGuide,

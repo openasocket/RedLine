@@ -117,6 +117,8 @@ const SKIP_NAMES = new Set([
   'Thumbs.db',
   '.maestro',
   '.ai-audit',
+  '.propellerhead-graph',
+  'rustygraphify-out',
   'flashmob',
   'workflows',
 ]);

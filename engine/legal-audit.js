@@ -115,6 +115,7 @@ const SKIP_DIRS = new Set([
   '.local',
   '.crew',
   '.sloptimize',
+  '.propellerhead-graph',
   'rustygraphify-out',
   '.worktrees',
   'worktrees',

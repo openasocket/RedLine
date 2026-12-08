@@ -1072,6 +1072,8 @@ test('package.json defines a tight "files" allowlist and npm pack --dry-run --js
     { label: '.maestro/', re: /^\.maestro\// },
     { label: '.crew/flashmob/', re: /^\.crew\/flashmob\// },
     { label: '.github/workflows/', re: /^\.github\/workflows\// },
+    { label: '.crew/graph.json', re: /^\.crew\/graph\.json$/ },
+    { label: '.propellerhead-graph/', re: /^\.propellerhead-graph\// },
     { label: 'rustygraphify-out/', re: /^rustygraphify-out\// },
     { label: 'scripts/build-assets.mjs', re: /^scripts\/build-assets\.mjs$/ },
   ];

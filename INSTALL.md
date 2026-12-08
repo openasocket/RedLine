@@ -46,7 +46,7 @@ node scripts/install-all.js --harness=codex --harness=antigravity
 | `--harness <id[,id...]>`, `--harness=<id[,id...]>` | Restrict installation to specific harness ID(s). Alias: `--harnesses`. Repeatable or comma-separated; fails closed on invalid IDs. Valid IDs: `claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor`. |
 | `--antigravity-mode=<skills\|agents>` | Configure Antigravity CLI delivery mode. Default is `skills` (1x quota). Aliases: `--antigravity-skills`, `--antigravity-agents`; env: `CREW_ANTIGRAVITY_MODE`. Switching to `skills` moves `agents/` to `agents.disabled/`, strips dangling `"agents"` keys from `plugin.json` and `.cursor-plugin/plugin.json`, and syncs the managed 1x delegation rule in `~/.gemini/GEMINI.md` (fully reversible via `agents`). |
 | `--sloptimize`, `--sloptimize=<auto\|enabled\|disabled>`, `--no-sloptimize` | Configure SlopTimize (`st`) integration mode persisted to `${XDG_CONFIG_HOME:-~/.config}/redline/config.json` (`0o600`). Env overrides: `CREW_SLOPTIMIZE_MODE`, `ST_DISABLED=1`, `CREW_SLOPTIMIZE_ENABLED=0`, `$CREW_SLOPTIMIZE_PROMPT`; falls back to `$CREW_CONFIG_DIR/registry.json`. |
-| `--graph-nav`, `--graph-nav=<auto\|enabled\|disabled>`, `--no-graph-nav` | Configure RustyGraphify graph navigation mode persisted to `${XDG_CONFIG_HOME:-~/.config}/redline/config.json` (`0o600`). Env overrides: `CREW_GRAPH_NAVIGATION_MODE`, `CREW_GRAPH_NAVIGATION_ENABLED=0`, `$CREW_GRAPH_NAVIGATION_PROMPT`; falls back to `$CREW_CONFIG_DIR/registry.json`. |
+| `--graph-nav`, `--graph-nav=<auto\|enabled\|disabled>`, `--no-graph-nav` | Configure CrewGraph (`crew-graph`, `.crew/graph.json`) graph navigation mode persisted to `${XDG_CONFIG_HOME:-~/.config}/redline/config.json` (`0o600`). Solo builds use `--owner redline --respect-owner` and automatically yield writes to `crew-flashmob` when `$CREW_CONFIG_DIR/graph-owner.json` is owned by `crew-flashmob`. Env overrides: `CREW_GRAPH_NAVIGATION_MODE`, `CREW_GRAPH_NAVIGATION_ENABLED=0`, `$CREW_GRAPH_NAVIGATION_PROMPT`; falls back to `$CREW_CONFIG_DIR/registry.json`. |
 
 ## Supported Harnesses & Install Paths
 
@@ -121,8 +121,12 @@ node scripts/install-all.js --harness cursor
 RedLine's core scanners and engines require zero npm dependencies, and hooks never auto-install external binaries. To inspect or opt into optional local CLIs (SBOM, license, and headless Chromium web scanning):
 
 ```bash
-# Check installed vs. missing local tools (sbom, license, optional scancode-toolkit, optional web playwright)
+# Check installed vs. missing local tools (sbom, license, optional graph crew-graph, optional scancode-toolkit, optional web playwright)
 node scripts/install-tools.js --check --json
+
+# Preview or install standalone crew-graph (https://github.com/openasocket/crew-graph; yields to crew-flashmob when installed)
+node scripts/install-tools.js --category graph --dry-run
+node scripts/install-tools.js --category graph
 
 # Preview or install optional Playwright for headless Chromium capture in engine/web-scanner.js
 # (engine/web-scanner.js also includes a built-in zero-dependency HTTP/HTML fallback)

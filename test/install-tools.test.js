@@ -2,9 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
 
 const installer = require('../scripts/install-tools');
@@ -52,45 +55,56 @@ test('buildInstallPlan + executeInstallPlan dry-run across darwin, linux, and wi
     win32: { winget: 'C:\\Windows\\System32\\winget.exe', cargo: 'C:\\cargo\\cargo.exe', uv: 'C:\\uv\\uv.exe', npm: 'C:\\nodejs\\npm.exe' },
   };
 
-  for (const [platform, managers] of Object.entries(platformManagers)) {
-    const plan = installer.buildInstallPlan({
-      platform,
-      managers,
-      categories: ['all'],
-      skipDetectInstalled: true,
-      includeDefaultDirs: false,
-      env: { PATH: '' },
-    });
+  const tmpCrew = makeTempDir('rl-tools-plan-');
+  try {
+    const isoEnv = {
+      PATH: '',
+      HOME: tmpCrew,
+      USERPROFILE: tmpCrew,
+      CREW_CONFIG_DIR: path.join(tmpCrew, '.config', 'crew'),
+    };
+    for (const [platform, managers] of Object.entries(platformManagers)) {
+      const plan = installer.buildInstallPlan({
+        platform,
+        managers,
+        categories: ['all'],
+        skipDetectInstalled: true,
+        includeDefaultDirs: false,
+        env: isoEnv,
+      });
 
-    assert.equal(plan.platform, platform);
-    assert.equal(plan.framing, FRAMING);
-    assert.equal(plan.totalSelected, 6, `${platform}: expected all 6 tools selected`);
-    assert.equal(plan.toInstall, 6, `${platform}: every tool should resolve a manager`);
+      assert.equal(plan.platform, platform);
+      assert.equal(plan.framing, FRAMING);
+      assert.equal(plan.totalSelected, 7, `${platform}: expected all 7 tools selected`);
+      assert.equal(plan.toInstall, 7, `${platform}: every tool should resolve a manager or release asset`);
 
-    let spawnCalls = 0;
-    const report = installer.executeInstallPlan(plan, {
-      dryRun: true,
-      spawnFn: () => {
-        spawnCalls += 1;
-        throw new Error('dry-run must NEVER invoke spawnFn');
-      },
-    });
+      let spawnCalls = 0;
+      const report = installer.executeInstallPlan(plan, {
+        dryRun: true,
+        spawnFn: () => {
+          spawnCalls += 1;
+          throw new Error('dry-run must NEVER invoke spawnFn');
+        },
+      });
 
-    assert.equal(spawnCalls, 0, `${platform}: dry-run invoked spawnFn`);
-    assert.equal(report.dryRun, true);
-    assert.equal(report.framing, FRAMING);
-    assert.equal(report.summary.wouldInstall, 6);
-    assert.equal(report.summary.installed, 0);
-    assert.equal(report.summary.failed, 0);
+      assert.equal(spawnCalls, 0, `${platform}: dry-run invoked spawnFn`);
+      assert.equal(report.dryRun, true);
+      assert.equal(report.framing, FRAMING);
+      assert.equal(report.summary.wouldInstall, 7);
+      assert.equal(report.summary.installed, 0);
+      assert.equal(report.summary.failed, 0);
 
-    const serialized = installer.formatCompactJson(report, installer.MAX_JSON_OUTPUT_BYTES);
-    assert.ok(
-      Buffer.byteLength(serialized, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES,
-      `${platform}: compact JSON exceeded 8 KiB`
-    );
-    const parsed = JSON.parse(serialized);
-    assert.equal(parsed.platform, platform);
-    assert.equal(parsed.dryRun, true);
+      const serialized = installer.formatCompactJson(report, installer.MAX_JSON_OUTPUT_BYTES);
+      assert.ok(
+        Buffer.byteLength(serialized, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES,
+        `${platform}: compact JSON exceeded 8 KiB`
+      );
+      const parsed = JSON.parse(serialized);
+      assert.equal(parsed.platform, platform);
+      assert.equal(parsed.dryRun, true);
+    }
+  } finally {
+    fs.rmSync(tmpCrew, { recursive: true, force: true });
   }
 });
 
@@ -127,6 +141,7 @@ test('CLI --check --json and --dry-run --json across darwin, linux, and win32 ne
     const baseEnv = {
       HOME: fakeHome,
       USERPROFILE: fakeHome,
+      CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'),
       PATH: pathEnv,
       PATHEXT: '.EXE;.CMD;.BAT',
     };
@@ -141,9 +156,11 @@ test('CLI --check --json and --dry-run --json across darwin, linux, and win32 ne
     assert.equal(checkJson.platform, platform);
     assert.equal(checkJson.dryRun, true);
     assert.equal(checkJson.framing, FRAMING);
-    assert.equal(checkJson.summary.total, 6, '--check defaults to all 6 tools (including optional web playwright)');
+    assert.equal(checkJson.summary.total, 7, '--check defaults to all 7 tools (including optional graph crew-graph and web playwright)');
     const pwEntry = checkJson.results.find((r) => r.id === 'playwright');
     assert.ok(pwEntry && pwEntry.category === 'web' && pwEntry.optional === true, '--check must report optional web playwright');
+    const cgEntry = checkJson.results.find((r) => r.id === 'crew-graph');
+    assert.ok(cgEntry && cgEntry.category === 'graph' && cgEntry.optional === true, '--check must report optional graph crew-graph');
 
     const dryRes = runCli(['--dry-run', '--category', 'core', '--platform', platform, '--json'], baseEnv);
     assert.equal(dryRes.status, 0, `--dry-run ${platform} stderr=${dryRes.stderr}`);
@@ -156,9 +173,15 @@ test('CLI --check --json and --dry-run --json across darwin, linux, and win32 ne
     assert.equal(dryJson.dryRun, true);
     assert.equal(dryJson.summary.total, 4, '--dry-run --category core selects 4 core tools');
     assert.ok(
-      !dryJson.results.some((r) => r.id === 'scancode-toolkit' || r.id === 'playwright'),
-      'core category must exclude optional scancode-toolkit and playwright'
+      !dryJson.results.some((r) => r.id === 'scancode-toolkit' || r.id === 'playwright' || r.id === 'crew-graph'),
+      'core category must exclude optional scancode-toolkit, playwright, and crew-graph'
     );
+
+    const graphRes = runCli(['--dry-run', '--category', 'graph', '--platform', platform, '--json'], baseEnv);
+    assert.equal(graphRes.status, 0, `--dry-run --category graph ${platform} stderr=${graphRes.stderr}`);
+    const graphJson = JSON.parse(graphRes.stdout);
+    assert.equal(graphJson.summary.total, 1, '--category graph selects only optional crew-graph');
+    assert.equal(graphJson.results[0].id, 'crew-graph');
 
     const webRes = runCli(['--dry-run', '--category', 'web', '--platform', platform, '--json'], baseEnv);
     assert.equal(webRes.status, 0, `--dry-run --category web ${platform} stderr=${webRes.stderr}`);
@@ -530,7 +553,197 @@ test('formatCompactJson strictly caps oversized reports at <= 8192 UTF-8 bytes w
 });
 
 // ============================================================================
-// 4. Static security check on scripts/install-tools.js
+// 4. Option A crew-graph Release Verification, Cargo Fallback & FlashMob Deferral
+// ============================================================================
+
+function buildSyntheticTarGz(entryName, payloadBuffer) {
+  const header = Buffer.alloc(512, 0);
+  Buffer.from(entryName, 'utf8').copy(header, 0, 0, Math.min(100, entryName.length));
+  Buffer.from('0000755\0', 'ascii').copy(header, 100);
+  Buffer.from('0000000\0', 'ascii').copy(header, 108);
+  Buffer.from('0000000\0', 'ascii').copy(header, 116);
+  const sizeOct = `${payloadBuffer.length.toString(8).padStart(11, '0')}\0`;
+  Buffer.from(sizeOct, 'ascii').copy(header, 124);
+  Buffer.from('00000000000\0', 'ascii').copy(header, 136);
+  header.fill(0x20, 148, 156);
+  header[156] = '0'.charCodeAt(0);
+  Buffer.from('ustar\0', 'ascii').copy(header, 257);
+  Buffer.from('00', 'ascii').copy(header, 263);
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) checksum += header[i];
+  Buffer.from(`${checksum.toString(8).padStart(6, '0')}\0 `, 'ascii').copy(header, 148);
+
+  const padLen = (512 - (payloadBuffer.length % 512)) % 512;
+  const tarBuf = Buffer.concat([header, payloadBuffer, Buffer.alloc(padLen, 0), Buffer.alloc(1024, 0)]);
+  return zlib.gzipSync(tarBuf);
+}
+
+function makeMockHttpsGet(routeMap) {
+  return (parsedUrl, _opts, cb) => {
+    const req = new EventEmitter();
+    req.destroy = (err) => {
+      if (err) process.nextTick(() => req.emit('error', err));
+    };
+    process.nextTick(() => {
+      const urlStr = parsedUrl.toString();
+      const entry = routeMap[urlStr];
+      const res = new EventEmitter();
+      res.resume = () => {};
+      res.destroy = () => {};
+      if (!entry) {
+        res.statusCode = 404;
+        res.headers = {};
+        cb(res);
+        res.emit('end');
+        return;
+      }
+      res.statusCode = entry.statusCode || 200;
+      res.headers = entry.headers || {};
+      cb(res);
+      if (entry.body) {
+        res.emit('data', Buffer.isBuffer(entry.body) ? entry.body : Buffer.from(entry.body, 'utf8'));
+      }
+      res.emit('end');
+    });
+    return req;
+  };
+}
+
+test('Option A crew-graph solo installer verifies SHA-256 prebuilt release, falls back to cargo, and defers cleanly when crew-flashmob owns graph-owner.json', async (t) => {
+  const tmp = makeTempDir('rl-crew-graph-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const fakeHome = path.join(tmp, 'home');
+  const crewDir = path.join(fakeHome, '.config', 'crew');
+  const installDir = path.join(fakeHome, '.local', 'bin');
+  fs.mkdirSync(fakeHome, { recursive: true });
+  const soloEnv = { HOME: fakeHome, USERPROFILE: fakeHome, CREW_CONFIG_DIR: crewDir, PATH: '' };
+
+  // 1. Solo mode prefers prebuilt SHA-256 release from openasocket/crew-graph and provides cargo fallback
+  const soloPlan = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    managers: { cargo: '/usr/bin/cargo' },
+    tools: ['crew-graph'],
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env: soloEnv,
+  });
+  assert.equal(soloPlan.graphOwner, 'redline');
+  assert.equal(soloPlan.items[0].action, 'install');
+  assert.equal(soloPlan.items[0].manager, 'github-release');
+  assert.equal(soloPlan.items[0].homepage, 'https://github.com/openasocket/crew-graph');
+  assert.equal(
+    soloPlan.items[0].releaseAsset.releaseUrl,
+    'https://github.com/openasocket/crew-graph/releases/latest/download/crew-graph-aarch64-apple-darwin.tar.gz'
+  );
+  assert.deepEqual(soloPlan.items[0].cargoFallback.args, [
+    'install',
+    '--git',
+    'https://github.com/openasocket/crew-graph.git',
+    '--locked',
+    'crew-graph',
+  ]);
+
+  // 2. Live SHA-256-verified prebuilt release install writes executable binary atomically
+  const fakeBinary = Buffer.from('#!/bin/sh\necho crew-graph-ok\n', 'utf8');
+  const archive = buildSyntheticTarGz('crew-graph', fakeBinary);
+  const sha = crypto.createHash('sha256').update(archive).digest('hex');
+  const asset = installer.resolveCrewGraphReleaseAsset('darwin', 'arm64');
+  const goodRoutes = {
+    [asset.checksumsUrl]: { body: `${sha}  ${asset.assetName}\n` },
+    [asset.releaseUrl]: { body: archive },
+  };
+  const dlRes = await installer.installCrewGraphFromRelease({
+    platform: 'darwin',
+    arch: 'arm64',
+    installDir,
+    env: soloEnv,
+    httpsGetFn: makeMockHttpsGet(goodRoutes),
+  });
+  assert.equal(dlRes.ok, true);
+  assert.equal(dlRes.sha256, sha);
+  assert.equal(fs.readFileSync(dlRes.installedPath, 'utf8'), fakeBinary.toString('utf8'));
+
+  // 3. Tampered SHA-256 checksum fails closed without writing
+  const badRoutes = {
+    [asset.checksumsUrl]: { body: `${'0'.repeat(64)}  ${asset.assetName}\n` },
+    [asset.releaseUrl]: { body: archive },
+  };
+  await assert.rejects(
+    () => installer.installCrewGraphFromRelease({
+      platform: 'darwin',
+      arch: 'arm64',
+      installDir: path.join(tmp, 'bad-bin'),
+      env: soloEnv,
+      httpsGetFn: makeMockHttpsGet(badRoutes),
+    }),
+    /SHA-256 verification failed/
+  );
+  assert.equal(fs.existsSync(path.join(tmp, 'bad-bin', 'crew-graph')), false);
+
+  // 4. Enclave offline mode blocks network release downloads
+  await assert.rejects(
+    () => installer.installCrewGraphFromRelease({
+      platform: 'darwin',
+      arch: 'arm64',
+      installDir: path.join(tmp, 'enclave-bin'),
+      env: { ...soloEnv, REDLINE_ENCLAVE: '1' },
+      httpsGetFn: makeMockHttpsGet(goodRoutes),
+    }),
+    /enclave offline mode/i
+  );
+
+  // 5. CrewFlashMob ownership deferral via $CREW_CONFIG_DIR/graph-owner.json
+  fs.mkdirSync(crewDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(crewDir, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph' }) + '\n',
+    'utf8'
+  );
+  const ownedPlan = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    managers: { cargo: '/usr/bin/cargo' },
+    tools: ['crew-graph'],
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env: soloEnv,
+  });
+  assert.equal(ownedPlan.graphOwner, 'crew-flashmob');
+  assert.equal(ownedPlan.delegatedToOwner, 1);
+  assert.equal(ownedPlan.toInstall, 0);
+  assert.equal(ownedPlan.items[0].action, 'delegated-to-owner');
+  assert.equal(ownedPlan.items[0].managedBy, 'crew-flashmob');
+
+  let spawnedDuringOwned = false;
+  const ownedReport = await installer.executeInstallPlanAsync(ownedPlan, {
+    dryRun: false,
+    env: soloEnv,
+    spawnFn: () => {
+      spawnedDuringOwned = true;
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    httpsGetFn: () => {
+      throw new Error('Must never download crew-graph when crew-flashmob owns graph-owner.json');
+    },
+  });
+  assert.equal(spawnedDuringOwned, false);
+  assert.equal(ownedReport.summary.delegatedToOwner, 1);
+  assert.equal(ownedReport.results[0].status, 'managed-by-crew-flashmob');
+  assert.equal(ownedReport.results[0].ok, true);
+
+  // CLI end-to-end check with crew-flashmob ownership reports cleanly under <= 8 KiB
+  const cliOwned = runCli(['--tools', 'crew-graph', '--check', '--json'], soloEnv);
+  assert.equal(cliOwned.status, 0, `stderr=${cliOwned.stderr}`);
+  assert.ok(Buffer.byteLength(cliOwned.stdout, 'utf8') <= installer.MAX_JSON_OUTPUT_BYTES);
+  const cliOwnedJson = JSON.parse(cliOwned.stdout);
+  assert.equal(cliOwnedJson.graphOwner, 'crew-flashmob');
+  assert.equal(cliOwnedJson.results[0].status, 'managed-by-crew-flashmob');
+});
+
+// ============================================================================
+// 5. Static security check on scripts/install-tools.js
 // ============================================================================
 
 test('static source check: scripts/install-tools.js has zero shell: true, zero curl|sh, zero wget|sh, zero execSync', () => {

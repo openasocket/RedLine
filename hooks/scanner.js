@@ -45,6 +45,10 @@ const ALWAYS_SKIP_DIRS = new Set([
   'venv',
   '__pycache__',
   'target',
+  '.crew',
+  '.sloptimize',
+  '.propellerhead-graph',
+  'rustygraphify-out',
 ]);
 
 const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__', 'spec', 'specs', '__mocks__', 'fixtures']);

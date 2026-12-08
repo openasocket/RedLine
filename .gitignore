@@ -4,6 +4,9 @@ node_modules/
 .env
 .env.*
 .sloptimize/
+/.crew/graph.json
+/.propellerhead-graph/
+.propellerhead-graph/
 /rustygraphify-out/
 .worktrees/
 worktrees/

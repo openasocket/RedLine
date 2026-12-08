@@ -161,11 +161,15 @@ test('engine/web-scanner.js strictly enforces --use-mock-keychain, --password-st
     assert.equal(/\bexecSync\s*\(/.test(src), false, `${rel} must never invoke execSync`);
   }
 
-  // scripts/install-tools.js registers playwright strictly as optional web category (never in core)
+  // scripts/install-tools.js registers playwright (web) and crew-graph (graph) strictly as optional (never in core)
   assert.equal(installTools.TOOL_CATALOG.playwright.category, 'web');
   assert.equal(installTools.TOOL_CATALOG.playwright.optional, true);
+  assert.equal(installTools.TOOL_CATALOG['crew-graph'].category, 'graph');
+  assert.equal(installTools.TOOL_CATALOG['crew-graph'].optional, true);
+  assert.equal(installTools.TOOL_CATALOG['crew-graph'].homepage, 'https://github.com/openasocket/crew-graph');
   const coreSelection = installTools.selectTargetTools({ categories: ['core'] });
   assert.equal(coreSelection.includes('playwright'), false, 'playwright must never be auto-selected in core category');
+  assert.equal(coreSelection.includes('crew-graph'), false, 'crew-graph must never be auto-selected in core category');
 });
 
 // ============================================================================

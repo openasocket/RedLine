@@ -113,7 +113,7 @@ RedLine/
 │   ├── prompt.js                       # UserPromptSubmit command router (/redline, /jules, /crew, /redline-memory)
 │   ├── session-start.js                # SessionStart compact store + deviation-driven memory injector (silent in standby)
 │   ├── subagent-start.js               # SubagentStart compliance floor & compact context propagator
-│   └── tooling.js                      # Tri-state SlopTimize (`st`) and RustyGraphify graph-navigation runtime policy
+│   └── tooling.js                      # Tri-state SlopTimize (`st`) and CrewGraph (`crew-graph`) graph-navigation runtime policy & Option A ownership handoff
 ├── templates/
 │   └── sparks.yaml                     # Starter Crew Spark (.crew/sparks.yaml) automation template
 ├── scripts/
@@ -143,7 +143,7 @@ RedLine/
     ├── codex-marketplace.test.js       # Codex plugin/marketplace sync & codex-config.js migration tests
     ├── cursor.test.js                  # Cursor manifest, cursor-adapter.js & cursor-sync.js tests
     ├── fs-safe.test.js                 # lib/fs-safe.js O_NOFOLLOW, bounded reads, atomic writes/appends & staged swap tests
-    ├── graph-navigation.test.js        # hooks/tooling.js SlopTimize & RustyGraphify tri-state policy tests
+    ├── graph-navigation.test.js        # hooks/tooling.js SlopTimize & CrewGraph (`crew-graph`) tri-state policy & ownership handoff tests
     ├── hooks.test.js                   # Hooks core, ensemble/§4.5 registry, ledger, scanner, guard, prompt & lifecycle tests
     ├── installer-hardening.test.js     # RT-GATE-10, symlink safety, cache pruning & installer hardening tests
     ├── memory.test.js                  # $CREW_CONFIG_DIR 3-Tier Memory, Enclave Wall, anti-poisoning, GRPO & cap tests

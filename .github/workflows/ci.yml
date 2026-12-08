@@ -49,6 +49,8 @@ jobs:
               /^\.redline\.json$/,
               /^\.neckbeard\.json$/,
               /^\.maestro\//,
+              /^\.crew\/graph\.json$/,
+              /^\.propellerhead-graph\//,
               /^rustygraphify-out\//,
               /^CLAUDE\.md$/,
               /^SPEC\.md$/,
