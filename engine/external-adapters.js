@@ -42,6 +42,8 @@ const {
   extractBase64DecodedStrings,
   sanitizeText,
   sanitizeSlug,
+  localLedgerFile,
+  sharedLedgerFile,
   readLedger,
 } = require('../hooks/ledger');
 const {
@@ -57,9 +59,11 @@ const MIN_TIMEOUT_MS = 100;
 const MAX_RAW_RESPONSE_BYTES = 512 * 1024; // 512 KiB max raw HTTP response body
 const MAX_OSV_BATCH_SIZE = 50;
 const MAX_OSV_REQUEST_BYTES = 32 * 1024;
+const MAX_OSV_HYDRATE_VULNS = 10;
 const MAX_CLEARLYDEFINED_LOOKUPS = 25;
 const MAX_JSON_DEPTH = 20;
 const MAX_FENCED_FIELD_BYTES = 228; // Stays <= 240 even if passed through `scrubValue`
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
 const FENCE_TAG = 'untrusted_external_human_data';
 const ALLOWED_HOSTS = Object.freeze({
@@ -88,7 +92,8 @@ const ANSI_ESCAPE_RE = new RegExp(
     '\\u009b[0-?]*[ -/]*[@-~]',
   'g'
 );
-const BIDI_AND_INVISIBLE_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\uFEFF\u200B-\u200D]/g;
+const BIDI_AND_INVISIBLE_RE =
+  /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\uFEFF\u{E0000}-\u{E007F}]/gu;
 const DISALLOWED_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 
 // Nested fence-tag & Crew/RedLine wire-tag smuggling neutralization patterns.
@@ -97,16 +102,24 @@ const FENCE_TAG_BARE_RE = /untrusted_external_human_data/gi;
 const WIRE_TAG_FULL_RE = /\[\s*(?:CREW|REDLINE)\s*[-_]\s*[A-Za-z0-9_-]+[^\]]*\]?/gi;
 const WIRE_TAG_PREFIX_RE = /\[\s*(?:CREW|REDLINE)\b/gi;
 
-// Additional test-prefix secret scrubbing on top of `hooks/ledger.js` + `engine/datasets.js`.
+// Unified vendor/JWT/Basic secret scrubbing on top of `hooks/ledger.js` + `engine/datasets.js`.
 const EXTRA_SECRET_RE = new RegExp(
   '\\b(?:sk|rk|pk)_test_[A-Za-z0-9]{16,}\\b|' +
-    '\\b(?:glpat|sbp|hf)_[A-Za-z0-9_-]{16,}\\b',
-  'g'
+    '\\b(?:whsec|glpat|sbp|hf)_[A-Za-z0-9_-]{16,}\\b|' +
+    '\\bsq0(?:atp|csp)-[A-Za-z0-9_-]{16,}\\b|' +
+    '\\bSG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}\\b|' +
+    '\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b|' +
+    '\\bBasic\\s+[A-Za-z0-9._~+/=-]{12,}',
+  'gi'
 );
 
-const SAFE_SEGMENT_RE = /^[^\x00-\x1f\x7f\\#?]+$/;
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9@._/+:-]{1,160}$/;
 const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,95}$/;
 const SAFE_ADVISORY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
+const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))?$/;
+const SAFE_SPDX_ATOM_RE = /^(?:DocumentRef-[A-Za-z0-9.-]+:)?(?:LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]{0,62}\+?)$/;
+const SAFE_CVSS_VECTOR_RE =
+  /^(?:CVSS_V[234]|CVSS):(?:(?:[0-9](?:\.[0-9])?|10(?:\.0)?)|CVSS:[234]\.[01]\/[A-Za-z0-9:/._-]+)$/;
 const IPV4_LITERAL_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const DECIMAL_OR_HEX_HOST_RE = /^(?:0x[0-9a-f]+|\d+)$/i;
 
@@ -237,7 +250,7 @@ function resolveEnclaveState(options = {}) {
   const env = opts.env || process.env;
   const reasons = [];
 
-  if (opts.enclave === true) {
+  if (isTruthyFlag(opts.enclave)) {
     reasons.push('flag:--enclave');
   }
   if (env && isTruthyFlag(env.REDLINE_ENCLAVE)) {
@@ -250,31 +263,46 @@ function resolveEnclaveState(options = {}) {
   let compartmentTier = 'commercial';
   let ledger = isPlainObject(opts.ledger) ? opts.ledger : null;
 
-  if (!ledger && isPlainObject(opts.compartment)) {
-    const directTier = String(opts.compartment.tier || '').trim().toLowerCase();
-    if (directTier) compartmentTier = directTier;
-  } else {
-    if (!ledger && opts.root) {
-      const absRoot = path.resolve(opts.root);
-      ledger = readLedger(absRoot, env);
-      if (!ledger) {
-        // Fail closed if `.redline.json` exists on disk (including symlink) but could not be parsed safely.
-        const sharedPath = path.join(absRoot, REDLINE_FILE);
+  // Always inspect on-disk ledgers when `opts.root` is supplied; never let `opts.compartment`
+  // bypass or downgrade a regulated or unreadable on-disk `.redline.json` / local ledger.
+  if (!ledger && opts.root) {
+    const absRoot = path.resolve(opts.root);
+    ledger = readLedger(absRoot, env);
+    if (!ledger) {
+      // Fail closed if EITHER shared `.redline.json` OR private local ledger exists on disk
+      // (including symlinks/corrupt/oversized files) or throws a non-ENOENT error.
+      const candidatePaths = [sharedLedgerFile(absRoot), localLedgerFile(absRoot, env)];
+      for (const ledgerPath of candidatePaths) {
         try {
-          fs.lstatSync(sharedPath);
-          reasons.push('ledger:unreadable');
+          fs.lstatSync(ledgerPath);
+          if (!reasons.includes('ledger:unreadable')) reasons.push('ledger:unreadable');
           compartmentTier = 'unknown';
+          break;
         } catch (err) {
           if (!err || err.code !== 'ENOENT') {
-            reasons.push('ledger:unreadable');
+            if (!reasons.includes('ledger:unreadable')) reasons.push('ledger:unreadable');
             compartmentTier = 'unknown';
+            break;
           }
         }
       }
     }
-    if (ledger && isPlainObject(ledger.compartment)) {
-      const tier = String(ledger.compartment.tier || '').trim().toLowerCase();
-      if (tier) compartmentTier = tier;
+  }
+
+  if (ledger && isPlainObject(ledger.compartment)) {
+    const tier = String(ledger.compartment.tier || '').trim().toLowerCase();
+    if (tier && compartmentTier !== 'unknown') {
+      compartmentTier = tier;
+    }
+  }
+
+  // `opts.compartment` may only tighten to a regulated tier (never weaken an on-disk regulated or unreadable tier).
+  if (isPlainObject(opts.compartment)) {
+    const directTier = String(opts.compartment.tier || '').trim().toLowerCase();
+    if (REGULATED_TIERS.has(directTier)) {
+      compartmentTier = directTier;
+    } else if (directTier && compartmentTier === 'commercial') {
+      compartmentTier = directTier;
     }
   }
 
@@ -368,27 +396,97 @@ function assertAllowlistedUrl(rawUrl, expectedHost = null) {
   return parsed.toString();
 }
 
-async function readBoundedResponseText(response, maxBytes = MAX_RAW_RESPONSE_BYTES) {
+function assertAllowlistedBaseUrl(rawBaseUrl, expectedHost) {
+  const normalizedUrl = assertAllowlistedUrl(rawBaseUrl, expectedHost);
+  const parsed = new URL(normalizedUrl);
+  if ((parsed.pathname !== '' && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw makeSafeError(
+      'ADAPTER_URL_REJECTED',
+      'External adapter baseUrl must be an origin-only HTTPS URL without path, query, or fragment'
+    );
+  }
+  return parsed.origin;
+}
+
+function raceWithSignal(promise, signal, onAbort) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    if (typeof onAbort === 'function') onAbort();
+    const err = new Error('External adapter request timed out');
+    err.name = 'AbortError';
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    const abortHandler = () => {
+      if (typeof onAbort === 'function') {
+        try {
+          onAbort();
+        } catch {
+          // ignore abort cleanup error
+        }
+      }
+      const err = new Error('External adapter request timed out');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    signal.addEventListener('abort', abortHandler, { once: true });
+    Promise.resolve(promise).then(
+      (val) => {
+        signal.removeEventListener('abort', abortHandler);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', abortHandler);
+        reject(err);
+      }
+    );
+  });
+}
+
+function isRedirectFetchError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const haystacks = [
+    err.message,
+    err.code,
+    err.cause && err.cause.message,
+    err.cause && err.cause.code,
+  ];
+  return haystacks.some((s) => typeof s === 'string' && /redirect/i.test(s));
+}
+
+async function readBoundedResponseText(response, maxBytes = MAX_RAW_RESPONSE_BYTES, signal = null) {
   const cap = Math.max(1024, Math.min(Number(maxBytes) || MAX_RAW_RESPONSE_BYTES, 2 * 1024 * 1024));
 
   if (response && response.headers && typeof response.headers.get === 'function') {
     const clRaw = response.headers.get('content-length');
     if (clRaw !== null && clRaw !== undefined && String(clRaw).trim() !== '') {
-      const cl = Number(clRaw);
-      if (Number.isFinite(cl) && cl > cap) {
+      const clTrimmed = String(clRaw).trim();
+      if (!/^\d+$/.test(clTrimmed)) {
+        throw makeSafeError('ADAPTER_BAD_RESPONSE', 'Malformed or multi-value Content-Length header rejected');
+      }
+      const cl = Number(clTrimmed);
+      if (!Number.isFinite(cl) || cl > cap) {
         throw makeSafeError('ADAPTER_RESPONSE_TOO_LARGE', `External response Content-Length exceeds ${cap} byte cap`);
       }
     }
   }
 
-  // Prefer streaming reader when available to enforce byte limit without buffering unbounded bodies.
+  // Prefer streaming reader when available to enforce byte limit and abort timeout without buffering unbounded bodies.
   if (response && response.body && typeof response.body.getReader === 'function') {
     const reader = response.body.getReader();
     const chunks = [];
     let total = 0;
+    const cancelReader = () => {
+      try {
+        const p = reader.cancel();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // ignore cancel error
+      }
+    };
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await raceWithSignal(reader.read(), signal, cancelReader);
         if (done) break;
         const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
         total += buf.length;
@@ -413,7 +511,7 @@ async function readBoundedResponseText(response, maxBytes = MAX_RAW_RESPONSE_BYT
   }
 
   if (response && typeof response.text === 'function') {
-    const text = await response.text();
+    const text = await raceWithSignal(response.text(), signal);
     const str = typeof text === 'string' ? text : '';
     if (Buffer.byteLength(str, 'utf8') > cap) {
       throw makeSafeError('ADAPTER_RESPONSE_TOO_LARGE', `External response exceeded ${cap} byte cap`);
@@ -422,7 +520,7 @@ async function readBoundedResponseText(response, maxBytes = MAX_RAW_RESPONSE_BYT
   }
 
   if (response && typeof response.json === 'function') {
-    const obj = await response.json();
+    const obj = await raceWithSignal(response.json(), signal);
     const str = JSON.stringify(obj);
     if (Buffer.byteLength(str, 'utf8') > cap) {
       throw makeSafeError('ADAPTER_RESPONSE_TOO_LARGE', `External response exceeded ${cap} byte cap`);
@@ -449,11 +547,14 @@ async function performAllowlistedFetch(rawUrl, fetchInit, options = {}) {
   if (typeof timer.unref === 'function') timer.unref();
 
   try {
-    const response = await fetchFn(safeUrl, {
-      ...fetchInit,
-      redirect: 'error',
-      signal: controller.signal,
-    });
+    const response = await raceWithSignal(
+      fetchFn(safeUrl, {
+        ...fetchInit,
+        redirect: 'error',
+        signal: controller.signal,
+      }),
+      controller.signal
+    );
 
     if (!response || typeof response !== 'object') {
       throw makeSafeError('ADAPTER_BAD_RESPONSE', 'External adapter returned empty response');
@@ -469,7 +570,11 @@ async function performAllowlistedFetch(rawUrl, fetchInit, options = {}) {
       assertAllowlistedUrl(response.url, expectedHost);
     }
 
-    const bodyText = await readBoundedResponseText(response, options.maxResponseBytes || MAX_RAW_RESPONSE_BYTES);
+    const bodyText = await readBoundedResponseText(
+      response,
+      options.maxResponseBytes || MAX_RAW_RESPONSE_BYTES,
+      controller.signal
+    );
     return {
       ok: typeof response.ok === 'boolean' ? response.ok : (status >= 200 && status < 300),
       status: Number.isFinite(status) ? status : 0,
@@ -481,6 +586,9 @@ async function performAllowlistedFetch(rawUrl, fetchInit, options = {}) {
     }
     if (err && typeof err.code === 'string' && err.code.startsWith('ADAPTER_')) {
       throw err;
+    }
+    if (isRedirectFetchError(err)) {
+      throw makeSafeError('ADAPTER_REDIRECT_BLOCKED', 'Redirects are prohibited for external adapters');
     }
     throw makeSafeError(
       'ADAPTER_REQUEST_FAILED',
@@ -681,9 +789,63 @@ function decodeSafeComponent(raw) {
 
 function isSafeCoordinateSegment(seg) {
   if (typeof seg !== 'string' || !seg.trim() || seg.length > 160) return false;
+  if (seg !== seg.trim()) return false;
   if (!SAFE_SEGMENT_RE.test(seg)) return false;
-  if (seg === '.' || seg === '..' || seg.includes('/..') || seg.includes('../')) return false;
+  if (
+    seg === '.' ||
+    seg === '..' ||
+    seg.startsWith('/') ||
+    seg.endsWith('/') ||
+    seg.includes('//') ||
+    seg.startsWith('./') ||
+    seg.endsWith('/.') ||
+    seg.includes('/./') ||
+    seg.includes('/..') ||
+    seg.includes('../')
+  ) {
+    return false;
+  }
   return true;
+}
+
+function isValidSpdxExpression(rawExpr) {
+  if (typeof rawExpr !== 'string') return false;
+  const trimmed = rawExpr.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  if (/^(?:none|noassertion|other)$/i.test(trimmed)) return false;
+  if (/[^\x20-\x7E]/.test(trimmed)) return false;
+
+  const tokens = trimmed.match(/\(|\)|[^\s()]+/g);
+  if (!tokens || tokens.length === 0 || tokens.length > 32) return false;
+
+  let depth = 0;
+  let expectOperand = true;
+  let prevWasWith = false;
+  for (const tok of tokens) {
+    if (tok === '(') {
+      if (!expectOperand || prevWasWith) return false;
+      depth += 1;
+      if (depth > 8) return false;
+      continue;
+    }
+    if (tok === ')') {
+      if (expectOperand || depth === 0) return false;
+      depth -= 1;
+      continue;
+    }
+    const upper = tok.toUpperCase();
+    if (upper === 'AND' || upper === 'OR' || upper === 'WITH') {
+      if (expectOperand || (upper === 'WITH' && prevWasWith)) return false;
+      expectOperand = true;
+      prevWasWith = upper === 'WITH';
+      continue;
+    }
+    if (!expectOperand) return false;
+    if (!SAFE_SPDX_ATOM_RE.test(tok)) return false;
+    expectOperand = false;
+    prevWasWith = false;
+  }
+  return depth === 0 && !expectOperand;
 }
 
 function normalizeClearlyDefinedCoordinate(pkg = {}) {
@@ -699,7 +861,9 @@ function normalizeClearlyDefinedCoordinate(pkg = {}) {
   )
     .trim()
     .toLowerCase();
-  const mapped = CLEARLYDEFINED_ECOSYSTEM_MAP[rawEco];
+  const mapped = hasOwn(CLEARLYDEFINED_ECOSYSTEM_MAP, rawEco)
+    ? CLEARLYDEFINED_ECOSYSTEM_MAP[rawEco]
+    : null;
   if (!mapped) return null;
 
   let rawName = String(pkg.name || (purlInfo && purlInfo.name) || '').trim();
@@ -714,6 +878,10 @@ function normalizeClearlyDefinedCoordinate(pkg = {}) {
       const idx = rawName.indexOf('/');
       namespace = rawName.slice(0, idx);
       name = rawName.slice(idx + 1);
+    } else if (namespace === '-' && purlInfo && purlInfo.name && purlInfo.name.startsWith('@') && purlInfo.name.includes('/')) {
+      const idx = purlInfo.name.indexOf('/');
+      namespace = purlInfo.name.slice(0, idx);
+      name = purlInfo.name.slice(idx + 1);
     } else if (namespace !== '-' && !namespace.startsWith('@')) {
       namespace = `@${namespace}`;
     }
@@ -722,13 +890,21 @@ function normalizeClearlyDefinedCoordinate(pkg = {}) {
     if (lastSlash > 0 && namespace === '-') {
       namespace = rawName.slice(0, lastSlash);
       name = rawName.slice(lastSlash + 1);
+    } else if (namespace === '-' && purlInfo && purlInfo.name && purlInfo.name.includes('/')) {
+      const pIdx = purlInfo.name.lastIndexOf('/');
+      namespace = purlInfo.name.slice(0, pIdx);
+      name = purlInfo.name.slice(pIdx + 1);
     }
   } else if (mapped.type === 'maven') {
     if (namespace === '-') {
-      const sepIdx = rawName.includes(':') ? rawName.indexOf(':') : rawName.indexOf('/');
+      let mavenCandidate = rawName;
+      if (!mavenCandidate.includes(':') && !mavenCandidate.includes('/') && purlInfo && purlInfo.name) {
+        mavenCandidate = purlInfo.name;
+      }
+      const sepIdx = mavenCandidate.includes(':') ? mavenCandidate.indexOf(':') : mavenCandidate.indexOf('/');
       if (sepIdx <= 0) return null;
-      namespace = rawName.slice(0, sepIdx);
-      name = rawName.slice(sepIdx + 1);
+      namespace = mavenCandidate.slice(0, sepIdx);
+      name = mavenCandidate.slice(sepIdx + 1);
     }
   }
 
@@ -771,12 +947,44 @@ function normalizeOsvQueryPackage(pkg = {}) {
   )
     .trim()
     .toLowerCase();
-  const ecosystem = OSV_ECOSYSTEM_MAP[rawEco];
+  const ecosystem = hasOwn(OSV_ECOSYSTEM_MAP, rawEco) ? OSV_ECOSYSTEM_MAP[rawEco] : null;
   if (!ecosystem) return null;
 
-  const name = String(pkg.name || (purlInfo && purlInfo.name) || '').trim();
+  const rawNamespace = typeof pkg.namespace === 'string' && pkg.namespace.trim() && pkg.namespace.trim() !== '-'
+    ? pkg.namespace.trim()
+    : '';
+  let name = String(pkg.name || (purlInfo && purlInfo.name) || '').trim();
   const version = String(pkg.version || pkg.revision || (purlInfo && purlInfo.version) || '').trim();
-  if (!name || !isSafeCoordinateSegment(name) || !version || !SAFE_VERSION_RE.test(version)) {
+  if (!name || !version || !SAFE_VERSION_RE.test(version)) {
+    return null;
+  }
+
+  if (ecosystem === 'Maven') {
+    if (rawNamespace && !name.includes(':')) {
+      name = `${rawNamespace}:${name}`;
+    } else if (!name.includes(':') && !name.includes('/') && purlInfo && purlInfo.name) {
+      name = purlInfo.name;
+    }
+    if (!name.includes(':') && name.includes('/')) {
+      const idx = name.indexOf('/');
+      name = `${name.slice(0, idx)}:${name.slice(idx + 1)}`;
+    }
+  } else if (ecosystem === 'npm') {
+    if (rawNamespace && !name.startsWith('@') && !name.includes('/')) {
+      const scope = rawNamespace.startsWith('@') ? rawNamespace : `@${rawNamespace}`;
+      name = `${scope}/${name}`;
+    } else if (!name.startsWith('@') && purlInfo && purlInfo.name && purlInfo.name.startsWith('@')) {
+      name = purlInfo.name;
+    }
+  } else if (ecosystem === 'Go') {
+    if (rawNamespace && !name.includes('/')) {
+      name = `${rawNamespace}/${name}`;
+    } else if (!name.includes('/') && purlInfo && purlInfo.name && purlInfo.name.includes('/')) {
+      name = purlInfo.name;
+    }
+  }
+
+  if (!isSafeCoordinateSegment(name)) {
     return null;
   }
 
@@ -801,10 +1009,8 @@ function extractClearlyDefinedRecord(coord, parsed) {
   const fallbackAttribution = isPlainObject(licensed.attribution) ? licensed.attribution : {};
 
   const declaredRaw = typeof licensed.declared === 'string' ? licensed.declared.trim() : '';
-  const declared =
-    declaredRaw && !/^(?:none|noassertion|other)$/i.test(declaredRaw)
-      ? sanitizeUntrustedText(declaredRaw, 120)
-      : null;
+  const declaredClean = declaredRaw ? sanitizeUntrustedText(declaredRaw, 120) : '';
+  const declared = declaredClean && isValidSpdxExpression(declaredClean) ? declaredClean : null;
 
   const rawDiscovered = Array.isArray(coreDiscovered.expressions)
     ? coreDiscovered.expressions
@@ -813,7 +1019,7 @@ function extractClearlyDefinedRecord(coord, parsed) {
   for (const expr of rawDiscovered) {
     if (typeof expr !== 'string') continue;
     const clean = sanitizeUntrustedText(expr, 120);
-    if (clean && !/^(?:none|noassertion|other)$/i.test(clean) && !discovered.includes(clean) && discovered.length < 6) {
+    if (clean && isValidSpdxExpression(clean) && !discovered.includes(clean) && discovered.length < 6) {
       discovered.push(clean);
     }
   }
@@ -850,11 +1056,20 @@ function extractClearlyDefinedRecord(coord, parsed) {
   if (discovered.length > 0) summaryParts.push(`discovered=${discovered.slice(0, 3).join(',')}`);
   if (curationScore !== null) summaryParts.push(`score=${curationScore}`);
 
+  let canonicalName = coord.name;
+  if (coord.namespace !== '-') {
+    if (coord.type === 'npm' || coord.type === 'go') {
+      canonicalName = `${coord.namespace}/${coord.name}`;
+    } else if (coord.type === 'maven') {
+      canonicalName = `${coord.namespace}:${coord.name}`;
+    }
+  }
+
   return {
-    coordinate: coord.coordinate,
-    name: coord.namespace !== '-' && coord.type === 'npm' ? `${coord.namespace}/${coord.name}` : coord.name,
-    version: coord.revision,
-    ecosystem: coord.ecosystem,
+    coordinate: sanitizeUntrustedText(coord.coordinate, 180),
+    name: sanitizeUntrustedText(canonicalName, 160),
+    version: sanitizeUntrustedText(coord.revision, 96),
+    ecosystem: sanitizeUntrustedText(coord.ecosystem, 32),
     declared,
     discovered,
     spdx,
@@ -917,11 +1132,11 @@ async function lookupClearlyDefined(packages = [], options = {}) {
     return buildEnclaveSkippedResult('clearlydefined', enclaveState);
   }
 
-  const baseUrl = typeof opts.baseUrl === 'string' && opts.baseUrl.trim()
-    ? opts.baseUrl.trim().replace(/\/+$/, '')
+  const rawBaseUrl = typeof opts.baseUrl === 'string' && opts.baseUrl.trim()
+    ? opts.baseUrl.trim()
     : `https://${ALLOWED_HOSTS.clearlydefined}`;
-  // Validate baseUrl up front (fail closed on non-HTTPS or non-allowlisted hosts).
-  assertAllowlistedUrl(`${baseUrl}/definitions/npm/npmjs/-/probe/0.0.0`, ALLOWED_HOSTS.clearlydefined);
+  // Validate baseUrl up front (fail closed on non-HTTPS, non-allowlisted hosts, or path/query/fragment injection).
+  const baseUrl = assertAllowlistedBaseUrl(rawBaseUrl, ALLOWED_HOSTS.clearlydefined);
 
   const inputList = Array.isArray(packages) ? packages : [];
   const maxLookups = Math.max(1, Math.min(Number(opts.maxLookups) || MAX_CLEARLYDEFINED_LOOKUPS, 50));
@@ -929,12 +1144,16 @@ async function lookupClearlyDefined(packages = [], options = {}) {
 
   const normalized = [];
   const seenCoords = new Set();
+  let capTruncated = false;
   for (const pkg of inputList) {
     const coord = normalizeClearlyDefinedCoordinate(pkg);
     if (!coord || seenCoords.has(coord.coordinate)) continue;
     seenCoords.add(coord.coordinate);
+    if (normalized.length >= maxLookups) {
+      capTruncated = true;
+      break;
+    }
     normalized.push(coord);
-    if (normalized.length >= maxLookups) break;
   }
 
   const results = [];
@@ -1007,7 +1226,7 @@ async function lookupClearlyDefined(packages = [], options = {}) {
     resolved: results.length,
     results,
     ...(errors.length > 0 ? { errors: errors.slice(0, 10) } : {}),
-    truncated: inputList.length > normalized.length,
+    truncated: capTruncated,
   };
 
   return fitAdapterResultToBudget(envelope, 'results', maxBytes);
@@ -1017,27 +1236,150 @@ async function lookupClearlyDefined(packages = [], options = {}) {
 // 6. OSV.dev Read-Only Adapter (`lookupOsvAdvisories`)
 // ---------------------------------------------------------------------------
 
+function scoreToSeverityLabel(numeric) {
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  if (numeric >= 9.0) return 'CRITICAL';
+  if (numeric >= 7.0) return 'HIGH';
+  if (numeric >= 4.0) return 'MODERATE';
+  return 'LOW';
+}
+
+function computeCvssV3BaseScore(vector) {
+  if (typeof vector !== 'string' || !/^CVSS:3\.[01]\//i.test(vector)) return null;
+  const parts = vector.split('/').slice(1);
+  const m = Object.create(null);
+  for (const part of parts) {
+    const idx = part.indexOf(':');
+    if (idx <= 0) continue;
+    m[part.slice(0, idx).toUpperCase()] = part.slice(idx + 1).toUpperCase();
+  }
+  const AV = { N: 0.85, A: 0.62, L: 0.55, P: 0.2 };
+  const AC = { L: 0.77, H: 0.44 };
+  const PR_U = { N: 0.85, L: 0.62, H: 0.27 };
+  const PR_C = { N: 0.85, L: 0.68, H: 0.5 };
+  const UI = { N: 0.85, R: 0.62 };
+  const CIA = { N: 0, L: 0.22, H: 0.56 };
+
+  const scopeChanged = m.S === 'C';
+  if (
+    !hasOwn(AV, m.AV) ||
+    !hasOwn(AC, m.AC) ||
+    !hasOwn(UI, m.UI) ||
+    !hasOwn(CIA, m.C) ||
+    !hasOwn(CIA, m.I) ||
+    !hasOwn(CIA, m.A) ||
+    (m.S !== 'U' && m.S !== 'C')
+  ) {
+    return null;
+  }
+  const prMap = scopeChanged ? PR_C : PR_U;
+  if (!hasOwn(prMap, m.PR)) return null;
+
+  const iss = 1 - (1 - CIA[m.C]) * (1 - CIA[m.I]) * (1 - CIA[m.A]);
+  if (iss <= 0) return 0;
+  const impact = scopeChanged
+    ? 7.52 * (iss - 0.029) - 3.25 * Math.pow(iss - 0.02, 15)
+    : 6.42 * iss;
+  if (impact <= 0) return 0;
+
+  const exploitability = 8.22 * AV[m.AV] * AC[m.AC] * prMap[m.PR] * UI[m.UI];
+  const raw = scopeChanged
+    ? Math.min(1.08 * (impact + exploitability), 10)
+    : Math.min(impact + exploitability, 10);
+  // CVSS v3.1 Roundup: ceil to 1 decimal place
+  return Math.ceil(Math.round(raw * 100000) / 10000) / 10;
+}
+
+function classifyCvssV4Vector(vector) {
+  if (typeof vector !== 'string' || !/^CVSS:4\.0\//i.test(vector)) return null;
+  const parts = vector.split('/').slice(1);
+  const m = Object.create(null);
+  for (const part of parts) {
+    const idx = part.indexOf(':');
+    if (idx <= 0) continue;
+    m[part.slice(0, idx).toUpperCase()] = part.slice(idx + 1).toUpperCase();
+  }
+  const highImpacts = ['VC', 'VI', 'VA', 'SC', 'SI', 'SA'].filter((k) => m[k] === 'H').length;
+  const lowImpacts = ['VC', 'VI', 'VA', 'SC', 'SI', 'SA'].filter((k) => m[k] === 'L').length;
+  if (highImpacts === 0 && lowImpacts === 0) return null;
+  if (highImpacts >= 2 && m.AV === 'N' && m.PR === 'N' && (m.UI === 'N' || !m.UI)) return 'CRITICAL';
+  if (highImpacts >= 1) return 'HIGH';
+  if (lowImpacts >= 2) return 'MODERATE';
+  return 'LOW';
+}
+
+function normalizeSeverityToken(raw) {
+  const s = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!s || !hasOwn(SEVERITY_RANK, s)) return null;
+  return s === 'MEDIUM' ? 'MODERATE' : s;
+}
+
 function normalizeOsvSeverity(vuln) {
   const dbSpec = isPlainObject(vuln && vuln.database_specific) ? vuln.database_specific : {};
-  const rawDbSev = typeof dbSpec.severity === 'string' ? dbSpec.severity.trim().toUpperCase() : '';
-  if (rawDbSev && Object.prototype.hasOwnProperty.call(SEVERITY_RANK, rawDbSev)) {
-    return rawDbSev === 'MEDIUM' ? 'MODERATE' : rawDbSev;
+  const fromDb = normalizeSeverityToken(dbSpec.severity);
+  if (fromDb) return fromDb;
+
+  const ecoSpec = isPlainObject(vuln && vuln.ecosystem_specific) ? vuln.ecosystem_specific : {};
+  const fromEco = normalizeSeverityToken(ecoSpec.severity);
+  if (fromEco) return fromEco;
+
+  if (Array.isArray(vuln && vuln.affected)) {
+    let bestAff = null;
+    for (const aff of vuln.affected) {
+      if (!isPlainObject(aff) || !isPlainObject(aff.ecosystem_specific)) continue;
+      const candidate = normalizeSeverityToken(aff.ecosystem_specific.severity);
+      if (candidate && (!bestAff || SEVERITY_RANK[candidate] > SEVERITY_RANK[bestAff])) {
+        bestAff = candidate;
+      }
+    }
+    if (bestAff) return bestAff;
   }
 
   const sevArr = Array.isArray(vuln && vuln.severity) ? vuln.severity : [];
+  let bestSev = null;
   for (const item of sevArr) {
     if (!isPlainObject(item)) continue;
     const score = String(item.score || '').trim();
+    if (!score) continue;
+    let label = null;
     const numeric = Number(score);
     if (Number.isFinite(numeric)) {
-      if (numeric >= 9.0) return 'CRITICAL';
-      if (numeric >= 7.0) return 'HIGH';
-      if (numeric >= 4.0) return 'MODERATE';
-      if (numeric > 0) return 'LOW';
+      label = scoreToSeverityLabel(numeric);
+    } else if (/^CVSS:3\.[01]\//i.test(score)) {
+      const v3 = computeCvssV3BaseScore(score);
+      if (v3 !== null) label = scoreToSeverityLabel(v3);
+    } else if (/^CVSS:4\.0\//i.test(score)) {
+      label = classifyCvssV4Vector(score);
+    }
+    if (label && (!bestSev || SEVERITY_RANK[label] > SEVERITY_RANK[bestSev])) {
+      bestSev = label;
     }
   }
 
-  return 'UNKNOWN';
+  return bestSev || 'UNKNOWN';
+}
+
+function normalizeSafeSeverityVector(cvssEntry) {
+  if (!isPlainObject(cvssEntry) || typeof cvssEntry.score !== 'string') return null;
+  const rawType = typeof cvssEntry.type === 'string' && cvssEntry.type.trim()
+    ? cvssEntry.type.trim().toUpperCase()
+    : 'CVSS';
+  const rawScore = cvssEntry.score.trim();
+  const candidate = `${rawType}:${rawScore}`;
+  if (candidate.length > 96 || !SAFE_CVSS_VECTOR_RE.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+function isMinimalBatchVuln(v) {
+  if (!isPlainObject(v) || typeof v.id !== 'string') return false;
+  const hasSummary = typeof v.summary === 'string' && v.summary.trim().length > 0;
+  const hasDetails = typeof v.details === 'string' && v.details.trim().length > 0;
+  const hasSeverity = Array.isArray(v.severity) && v.severity.length > 0;
+  const hasDbSev = isPlainObject(v.database_specific) && typeof v.database_specific.severity === 'string';
+  const hasEcoSev = isPlainObject(v.ecosystem_specific) && typeof v.ecosystem_specific.severity === 'string';
+  return !hasSummary && !hasDetails && !hasSeverity && !hasDbSev && !hasEcoSev;
 }
 
 function extractOsvAdvisoriesForPackage(pkg, vulns) {
@@ -1063,26 +1405,34 @@ function extractOsvAdvisoriesForPackage(pkg, vulns) {
     }
 
     const severity = normalizeOsvSeverity(v);
-    const cvssEntry = Array.isArray(v.severity)
-      ? v.severity.find((s) => isPlainObject(s) && typeof s.score === 'string' && s.score.trim())
-      : null;
+    let severityVector = null;
+    if (Array.isArray(v.severity)) {
+      for (const s of v.severity) {
+        const candidate = normalizeSafeSeverityVector(s);
+        if (candidate) {
+          severityVector = candidate;
+          break;
+        }
+      }
+    }
+
+    const rawModified = typeof v.modified === 'string' ? v.modified.trim() : '';
+    const safeModified = rawModified && SAFE_ISO_TIMESTAMP_RE.test(rawModified) ? rawModified : null;
+
     const rawSummary =
       (typeof v.summary === 'string' && v.summary.trim()) ||
       (typeof v.details === 'string' && v.details.trim()) ||
       `${cleanId} advisory`;
 
     out.push({
-      package: pkg.name,
-      version: pkg.version,
-      ecosystem: pkg.ecosystem,
+      package: sanitizeUntrustedText(pkg.name, 160),
+      version: sanitizeUntrustedText(pkg.version, 96),
+      ecosystem: sanitizeUntrustedText(pkg.ecosystem, 32),
       id: cleanId,
       aliases,
       severity,
-      ...(cvssEntry
-        ? {
-            severityVector: sanitizeUntrustedText(`${cvssEntry.type || 'CVSS'}:${cvssEntry.score}`, 64),
-          }
-        : {}),
+      ...(severityVector ? { severityVector } : {}),
+      ...(safeModified ? { modified: safeModified } : {}),
       summary: fenceExternalPayload(rawSummary, {
         source: 'osv',
         maxBytes: MAX_FENCED_FIELD_BYTES,
@@ -1093,6 +1443,87 @@ function extractOsvAdvisoriesForPackage(pkg, vulns) {
   return out;
 }
 
+function buildOsvQueryBatches(pkgs, maxBatchItems, maxRequestBytes) {
+  const batches = [];
+  let current = [];
+  // `{"queries":[]}` overhead is 14 bytes
+  let currentBytes = 14;
+  for (const pkg of pkgs) {
+    const queryObj = {
+      package: { name: pkg.name, ecosystem: pkg.ecosystem },
+      version: pkg.version,
+    };
+    const itemBytes = Buffer.byteLength(JSON.stringify(queryObj), 'utf8') + 1;
+    if (itemBytes + 14 > maxRequestBytes) {
+      continue;
+    }
+    if (current.length > 0 && (current.length >= maxBatchItems || currentBytes + itemBytes > maxRequestBytes)) {
+      batches.push(current);
+      current = [];
+      currentBytes = 14;
+    }
+    current.push(pkg);
+    currentBytes += itemBytes;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+async function hydrateMinimalOsvVulns(baseUrl, rawVulnsByPkg, options) {
+  const toHydrate = [];
+  const seen = new Set();
+  for (const { vulns } of rawVulnsByPkg) {
+    if (!Array.isArray(vulns)) continue;
+    for (const v of vulns) {
+      if (!isMinimalBatchVuln(v)) continue;
+      const cleanId = sanitizeUntrustedText(v.id, 64);
+      if (!cleanId || !SAFE_ADVISORY_ID_RE.test(cleanId) || seen.has(cleanId)) continue;
+      seen.add(cleanId);
+      toHydrate.push(cleanId);
+      if (toHydrate.length >= MAX_OSV_HYDRATE_VULNS) break;
+    }
+    if (toHydrate.length >= MAX_OSV_HYDRATE_VULNS) break;
+  }
+  if (toHydrate.length === 0) return new Map();
+
+  const hydrated = new Map();
+  for (const id of toHydrate) {
+    const vulnUrl = `${baseUrl}/v1/vulns/${encodeURIComponent(id)}`;
+    try {
+      const res = await performAllowlistedFetch(
+        vulnUrl,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        },
+        {
+          expectedHost: ALLOWED_HOSTS.osv,
+          fetchFn: options.fetchFn,
+          timeoutMs: options.timeoutMs,
+          maxResponseBytes: options.maxResponseBytes,
+        }
+      );
+      if (!res.ok) continue;
+      const parsed = safeJsonParse(res.bodyText);
+      if (isPlainObject(parsed) && typeof parsed.id === 'string') {
+        hydrated.set(id, parsed);
+      }
+    } catch (err) {
+      if (
+        err &&
+        (err.code === 'ADAPTER_URL_REJECTED' ||
+          err.code === 'ADAPTER_HOST_NOT_ALLOWLISTED' ||
+          err.code === 'ADAPTER_HOST_MISMATCH' ||
+          err.code === 'ADAPTER_REDIRECT_BLOCKED')
+      ) {
+        throw err;
+      }
+      // Fail soft: preserve minimal `{ id, modified }` record when hydration fails.
+    }
+  }
+  return hydrated;
+}
+
 async function lookupOsvAdvisories(packages = [], options = {}) {
   const opts = isPlainObject(options) ? options : {};
   const enclaveState = resolveEnclaveState(opts);
@@ -1100,9 +1531,10 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
     return buildEnclaveSkippedResult('osv', enclaveState);
   }
 
-  const baseUrl = typeof opts.baseUrl === 'string' && opts.baseUrl.trim()
-    ? opts.baseUrl.trim().replace(/\/+$/, '')
+  const rawBaseUrl = typeof opts.baseUrl === 'string' && opts.baseUrl.trim()
+    ? opts.baseUrl.trim()
     : `https://${ALLOWED_HOSTS.osv}`;
+  const baseUrl = assertAllowlistedBaseUrl(rawBaseUrl, ALLOWED_HOSTS.osv);
   const useSingleEndpoint = opts.endpoint === 'query';
   const endpointUrl = assertAllowlistedUrl(
     `${baseUrl}/v1/${useSingleEndpoint ? 'query' : 'querybatch'}`,
@@ -1112,17 +1544,22 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
   const inputList = Array.isArray(packages) ? packages : [];
   const maxBytes = normalizeByteBudget(opts.maxBytes, MAX_OUTPUT_BYTES);
   const batchSize = Math.max(1, Math.min(Number(opts.batchSize) || MAX_OSV_BATCH_SIZE, MAX_OSV_BATCH_SIZE));
+  const maxNormalized = useSingleEndpoint ? batchSize : batchSize * 2;
 
   const normalized = [];
   const seenKeys = new Set();
+  let capTruncated = false;
   for (const pkg of inputList) {
     const q = normalizeOsvQueryPackage(pkg);
     if (!q) continue;
     const key = `${q.ecosystem}::${q.name.toLowerCase()}::${q.version}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
+    if (normalized.length >= maxNormalized) {
+      capTruncated = true;
+      break;
+    }
     normalized.push(q);
-    if (normalized.length >= batchSize * 2) break;
   }
 
   if (normalized.length === 0) {
@@ -1140,14 +1577,16 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
 
   const advisories = [];
   const errors = [];
+  let queriedCount = 0;
 
   if (useSingleEndpoint) {
-    for (const pkg of normalized.slice(0, batchSize)) {
+    for (const pkg of normalized) {
       const bodyStr = JSON.stringify({
         package: { name: pkg.name, ecosystem: pkg.ecosystem },
         version: pkg.version,
       });
       if (Buffer.byteLength(bodyStr, 'utf8') > MAX_OSV_REQUEST_BYTES) continue;
+      queriedCount += 1;
 
       try {
         const res = await performAllowlistedFetch(
@@ -1204,21 +1643,17 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
       }
     }
   } else {
-    for (let offset = 0; offset < normalized.length; offset += batchSize) {
-      const slice = normalized.slice(offset, offset + batchSize);
+    const batches = buildOsvQueryBatches(normalized, batchSize, MAX_OSV_REQUEST_BYTES);
+    const rawVulnsByPkg = [];
+
+    for (const slice of batches) {
       const bodyStr = JSON.stringify({
         queries: slice.map((pkg) => ({
           package: { name: pkg.name, ecosystem: pkg.ecosystem },
           version: pkg.version,
         })),
       });
-      if (Buffer.byteLength(bodyStr, 'utf8') > MAX_OSV_REQUEST_BYTES) {
-        errors.push({
-          code: 'ADAPTER_REQUEST_TOO_LARGE',
-          message: 'OSV.dev batch request exceeded byte budget',
-        });
-        continue;
-      }
+      queriedCount += slice.length;
 
       try {
         const res = await performAllowlistedFetch(
@@ -1258,8 +1693,8 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
         const count = Math.min(slice.length, parsed.results.length);
         for (let i = 0; i < count; i += 1) {
           const entry = parsed.results[i];
-          if (!isPlainObject(entry)) continue;
-          advisories.push(...extractOsvAdvisoriesForPackage(slice[i], entry.vulns));
+          if (!isPlainObject(entry) || !Array.isArray(entry.vulns)) continue;
+          rawVulnsByPkg.push({ pkg: slice[i], vulns: entry.vulns });
         }
       } catch (err) {
         if (
@@ -1277,6 +1712,20 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
         });
       }
     }
+
+    const hydratedMap = opts.hydrateMinimal === false
+      ? new Map()
+      : await hydrateMinimalOsvVulns(baseUrl, rawVulnsByPkg, opts);
+
+    for (const { pkg, vulns } of rawVulnsByPkg) {
+      const mergedVulns = vulns.map((v) => {
+        if (!isPlainObject(v) || typeof v.id !== 'string') return v;
+        const cleanId = sanitizeUntrustedText(v.id, 64);
+        const full = hydratedMap.get(cleanId);
+        return full ? { ...v, ...full } : v;
+      });
+      advisories.push(...extractOsvAdvisoriesForPackage(pkg, mergedVulns));
+    }
   }
 
   // Sort advisories deterministically by severity (CRITICAL -> HIGH -> MODERATE -> LOW -> UNKNOWN), then ID.
@@ -1292,11 +1741,11 @@ async function lookupOsvAdvisories(packages = [], options = {}) {
     framing: REQUIRED_FRAMING,
     adapter: 'osv',
     skipped: false,
-    queried: normalized.length,
+    queried: queriedCount,
     totalAdvisories: advisories.length,
     results: advisories,
     ...(errors.length > 0 ? { errors: errors.slice(0, 10) } : {}),
-    truncated: inputList.length > normalized.length,
+    truncated: capTruncated,
   };
 
   return fitAdapterResultToBudget(envelope, 'results', maxBytes);
@@ -1313,6 +1762,40 @@ const SAFE_CONNECTOR_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const SAFE_TOOL_NAME_RE = /^[a-z][a-z0-9_.:-]{1,63}$/;
 const PUBLIC_HOSTNAME_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const ALLOWED_MCP_ROOT_KEYS = Object.freeze(
+  new Set([
+    'schemaVersion',
+    'persona',
+    'framing',
+    'securityContract',
+    'enclavePolicy',
+    'connectors',
+  ])
+);
+const ALLOWED_MCP_CONNECTOR_KEYS = Object.freeze(
+  new Set([
+    'id',
+    'name',
+    'description',
+    'mode',
+    'readOnly',
+    'authMode',
+    'requiredEnvVars',
+    'optionalEnvVars',
+    'enclaveAllowed',
+    'allowedHosts',
+    'maxResponseBytes',
+    'fencingTag',
+    'toolAllowlist',
+    'mutatingToolsAllowed',
+    'memoryWriteAuthority',
+    'purpose',
+  ])
+);
+const MCP_TOOL_ALIAS_FIELDS = Object.freeze(['tools', 'allowedTools', 'toolScopes', 'scopes']);
+const MCP_TOOL_ALIAS_SET = Object.freeze(new Set(MCP_TOOL_ALIAS_FIELDS));
+const MAX_MCP_PATH_LEN = 160;
+
 const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']));
 
 const FORBIDDEN_SECRET_FIELD_NAMES = Object.freeze(
@@ -1457,8 +1940,88 @@ const MUTATING_TOOL_TOKENS = Object.freeze(
     'grant',
     'sudo',
     'admin',
+    'send',
+    'upload',
+    'submit',
+    'terminate',
+    'kill',
+    'reset',
+    'overwrite',
+    'truncate',
+    'apply',
+    'install',
+    'enable',
+    'disable',
+    'unlink',
+    'rename',
+    'move',
+    'sign',
+    'notify',
+    'broadcast',
+    'withdraw',
+    'bill',
+    'invoice',
   ])
 );
+
+const COMPOUND_MUTATING_ROOTS = Object.freeze([
+  'create',
+  'delete',
+  'remove',
+  'destroy',
+  'drop',
+  'purge',
+  'erase',
+  'wipe',
+  'revoke',
+  'cancel',
+  'refund',
+  'charge',
+  'transfer',
+  'payout',
+  'update',
+  'upsert',
+  'modify',
+  'mutate',
+  'patch',
+  'write',
+  'append',
+  'insert',
+  'push',
+  'commit',
+  'merge',
+  'rebase',
+  'exec',
+  'execute',
+  'spawn',
+  'invoke',
+  'trigger',
+  'dispatch',
+  'deploy',
+  'publish',
+  'release',
+  'rotate',
+  'grant',
+  'sudo',
+  'admin',
+  'send',
+  'upload',
+  'submit',
+  'terminate',
+  'kill',
+  'reset',
+  'overwrite',
+  'truncate',
+  'apply',
+  'install',
+  'enable',
+  'disable',
+  'unlink',
+  'rename',
+  'broadcast',
+  'withdraw',
+  'invoice',
+]);
 
 const MCP_EXTRA_SECRET_CHECKS = Object.freeze([
   {
@@ -1475,7 +2038,11 @@ const MCP_EXTRA_SECRET_CHECKS = Object.freeze([
   },
   {
     kind: 'inline-secret-assignment',
-    regex: /\b(?:password|passwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|session[_-]?token|token|jwt|bearer|[A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD))\s*[:=]\s*["'`]?[^\s"'`,;]{8,}/,
+    regex: /\b(?:password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|session[_-]?token|token|jwt|bearer)\s*[:=]\s*["'`]?[^\s"'`,;<>]{8,}/i,
+  },
+  {
+    kind: 'inline-env-secret-assignment',
+    regex: /\b[A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD)\s*[:=]\s*["'`]?[^\s"'`,;<>]{8,}/,
   },
   {
     kind: 'url-credentials',
@@ -1518,16 +2085,33 @@ function detectEmbeddedSecretInString(rawText) {
   return null;
 }
 
+function formatSafeMcpPath(parentPath, segment) {
+  const safeSeg =
+    typeof segment === 'string' &&
+    segment.length > 0 &&
+    segment.length <= 48 &&
+    /^[A-Za-z0-9_$-]+$/.test(segment) &&
+    !detectEmbeddedSecretInString(segment)
+      ? segment
+      : '[redacted-key]';
+  const joined = `${parentPath}.${safeSeg}`;
+  return joined.length <= MAX_MCP_PATH_LEN ? joined : `${joined.slice(0, MAX_MCP_PATH_LEN - 3)}...`;
+}
+
 function validateMcpToolName(toolName) {
   if (typeof toolName !== 'string' || !toolName.trim()) {
     return { ok: false, reason: 'tool name must be a non-empty string' };
   }
   const trimmed = toolName.trim();
+  // Never echo raw untrusted tokens in validator diagnostics (INV-16).
+  if (detectEmbeddedSecretInString(trimmed)) {
+    return { ok: false, reason: 'tool scope contains embedded secret material (INV-16)' };
+  }
   if (trimmed.includes('*') || trimmed.includes('?')) {
-    return { ok: false, reason: `wildcard tool scope "${scrubString(trimmed, 48)}" is prohibited` };
+    return { ok: false, reason: 'wildcard tool scope is prohibited' };
   }
   if (!SAFE_TOOL_NAME_RE.test(trimmed)) {
-    return { ok: false, reason: `tool name "${scrubString(trimmed, 48)}" contains disallowed characters` };
+    return { ok: false, reason: 'tool name contains disallowed characters' };
   }
 
   const tokens = trimmed
@@ -1542,14 +2126,22 @@ function validateMcpToolName(toolName) {
     if (MUTATING_TOOL_TOKENS.has(tok)) {
       return {
         ok: false,
-        reason: `mutating tool scope "${scrubString(trimmed, 48)}" (token "${tok}") is prohibited`,
+        reason: `mutating tool scope (token "${tok}") is prohibited`,
       };
+    }
+    for (const root of COMPOUND_MUTATING_ROOTS) {
+      if (tok.length > root.length && (tok.startsWith(root) || tok.endsWith(root))) {
+        return {
+          ok: false,
+          reason: `mutating compound tool scope (verb "${root}") is prohibited`,
+        };
+      }
     }
   }
   if (!READONLY_TOOL_VERBS.has(tokens[0])) {
     return {
       ok: false,
-      reason: `tool scope "${scrubString(trimmed, 48)}" must begin with an approved read-only verb`,
+      reason: 'tool scope must begin with an approved read-only verb',
     };
   }
   return { ok: true };
@@ -1561,6 +2153,7 @@ function validateMcpAllowedHost(host) {
   }
   const normalized = host.trim().toLowerCase();
   if (
+    detectEmbeddedSecretInString(host) ||
     normalized !== host ||
     normalized.includes('://') ||
     normalized.includes('/') ||
@@ -1573,7 +2166,7 @@ function validateMcpAllowedHost(host) {
   ) {
     return {
       ok: false,
-      reason: `invalid or non-public hostname "${scrubString(normalized, 64)}" in allowedHosts`,
+      reason: 'invalid or non-public hostname in allowedHosts',
     };
   }
   return { ok: true };
@@ -1581,10 +2174,11 @@ function validateMcpAllowedHost(host) {
 
 function scanMcpTemplateTree(node, nodePath, errors, seen = new WeakSet(), depth = 0) {
   if (errors.length >= 64) return;
+  const safePath = nodePath.length <= MAX_MCP_PATH_LEN ? nodePath : `${nodePath.slice(0, MAX_MCP_PATH_LEN - 3)}...`;
   if (depth > MAX_JSON_DEPTH) {
     errors.push({
       code: 'MCP_TEMPLATE_DEPTH_EXCEEDED',
-      path: nodePath,
+      path: safePath,
       message: `Template nesting exceeds maximum depth (${MAX_JSON_DEPTH})`,
     });
     return;
@@ -1595,8 +2189,8 @@ function scanMcpTemplateTree(node, nodePath, errors, seen = new WeakSet(), depth
     if (secretHit) {
       errors.push({
         code: 'MCP_EMBEDDED_SECRET',
-        path: nodePath,
-        message: `Embedded secret literal (${secretHit.kind}) is prohibited by INV-16 at ${nodePath}`,
+        path: safePath,
+        message: `Embedded secret literal (${secretHit.kind}) is prohibited by INV-16 at ${safePath}`,
       });
       return;
     }
@@ -1604,8 +2198,8 @@ function scanMcpTemplateTree(node, nodePath, errors, seen = new WeakSet(), depth
     if (sensitive && (sensitive.kind === 'local-path' || sensitive.kind === 'internal-hostname')) {
       errors.push({
         code: 'MCP_SENSITIVE_LOCATION',
-        path: nodePath,
-        message: `Sensitive ${sensitive.kind} is prohibited in declarative MCP templates at ${nodePath}`,
+        path: safePath,
+        message: `Sensitive ${sensitive.kind} is prohibited in declarative MCP templates at ${safePath}`,
       });
     }
     return;
@@ -1615,8 +2209,8 @@ function scanMcpTemplateTree(node, nodePath, errors, seen = new WeakSet(), depth
   if (seen.has(node)) {
     errors.push({
       code: 'MCP_TEMPLATE_CIRCULAR',
-      path: nodePath,
-      message: `Circular reference detected at ${nodePath}`,
+      path: safePath,
+      message: `Circular reference detected at ${safePath}`,
     });
     return;
   }
@@ -1624,34 +2218,45 @@ function scanMcpTemplateTree(node, nodePath, errors, seen = new WeakSet(), depth
 
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i += 1) {
-      scanMcpTemplateTree(node[i], `${nodePath}[${i}]`, errors, seen, depth + 1);
+      if (errors.length >= 64) break;
+      const elemPath = `${safePath}[${i}]`;
+      scanMcpTemplateTree(
+        node[i],
+        elemPath.length <= MAX_MCP_PATH_LEN ? elemPath : `${elemPath.slice(0, MAX_MCP_PATH_LEN - 3)}...`,
+        errors,
+        seen,
+        depth + 1
+      );
     }
     return;
   }
 
   for (const key of Object.getOwnPropertyNames(node)) {
-    const childPath = `${nodePath}.${key}`;
+    if (errors.length >= 64) break;
     if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+      const protoPath = `${safePath}.${key}`;
       errors.push({
         code: 'MCP_FORBIDDEN_KEY',
-        path: childPath,
-        message: `Forbidden prototype key "${key}" rejected at ${childPath}`,
+        path: protoPath.length <= MAX_MCP_PATH_LEN ? protoPath : `${protoPath.slice(0, MAX_MCP_PATH_LEN - 3)}...`,
+        message: `Forbidden prototype key "${key}" rejected at ${safePath}`,
       });
       continue;
+    }
+    // Check secret patterns in key name BEFORE constructing childPath so raw secrets are NEVER echoed.
+    const keySecret = detectEmbeddedSecretInString(key);
+    const childPath = keySecret ? `${safePath}.[redacted-key]` : formatSafeMcpPath(safePath, key);
+    if (keySecret) {
+      errors.push({
+        code: 'MCP_EMBEDDED_SECRET',
+        path: childPath,
+        message: `Embedded secret literal (${keySecret.kind}) in key name is prohibited by INV-16 at ${safePath}`,
+      });
     }
     if (FORBIDDEN_SECRET_FIELD_NAMES.has(key.toLowerCase())) {
       errors.push({
         code: 'MCP_EMBEDDED_SECRET_FIELD',
         path: childPath,
-        message: `Secret-bearing field "${scrubString(key, 48)}" is prohibited by INV-16 at ${childPath} (use env-var names in requiredEnvVars/optionalEnvVars only)`,
-      });
-    }
-    const keySecret = detectEmbeddedSecretInString(key);
-    if (keySecret) {
-      errors.push({
-        code: 'MCP_EMBEDDED_SECRET',
-        path: childPath,
-        message: `Embedded secret literal (${keySecret.kind}) in key name is prohibited by INV-16`,
+        message: `Secret-bearing field is prohibited by INV-16 at ${childPath} (use env-var names in requiredEnvVars/optionalEnvVars only)`,
       });
     }
     scanMcpTemplateTree(node[key], childPath, errors, seen, depth + 1);
@@ -1664,15 +2269,18 @@ function validateMcpConnectorTemplates(input, options = {}) {
   let doc = null;
   let sourcePath = null;
 
-  const buildResult = (connectorIds = []) => ({
-    ok: errors.length === 0,
-    framing: REQUIRED_FRAMING,
-    schemaVersion: doc && typeof doc.schemaVersion === 'number' ? doc.schemaVersion : null,
-    connectorCount: connectorIds.length,
-    connectors: connectorIds,
-    ...(sourcePath ? { templateFile: path.basename(sourcePath) } : {}),
-    errors: errors.slice(0, 32),
-  });
+  const buildResult = (connectorIds = []) => {
+    const base = {
+      ok: errors.length === 0,
+      framing: REQUIRED_FRAMING,
+      schemaVersion: doc && typeof doc.schemaVersion === 'number' ? doc.schemaVersion : null,
+      connectorCount: connectorIds.length,
+      connectors: connectorIds.slice(0, MAX_MCP_CONNECTORS),
+      ...(sourcePath ? { templateFile: path.basename(sourcePath) } : {}),
+      errors: errors.slice(0, 32),
+    };
+    return fitAdapterResultToBudget(base, 'errors', MAX_OUTPUT_BYTES);
+  };
 
   // Resolve whether caller passed a file path, an options bag, an in-memory template object, or nothing.
   let templateObj = null;
@@ -1734,9 +2342,11 @@ function validateMcpConnectorTemplates(input, options = {}) {
       assertJsonDepth(parsed, MAX_JSON_DEPTH);
       doc = parsed;
     } catch (err) {
+      // Never echo raw JSON syntax snippets that may contain unparsed secret tokens.
+      const isDepth = err && err.code === 'ADAPTER_PARSE_ERROR';
       errors.push({
         code: 'MCP_TEMPLATE_PARSE_ERROR',
-        message: scrubString((err && err.message) || 'Invalid JSON in MCP connector templates', 160),
+        message: isDepth ? err.message : 'Invalid JSON syntax in MCP connector templates',
       });
       return buildResult([]);
     }
@@ -1754,6 +2364,23 @@ function validateMcpConnectorTemplates(input, options = {}) {
 
   // Deep scan entire object tree for INV-16 zero-secret compliance & prototype-pollution resistance.
   scanMcpTemplateTree(doc, '$', errors);
+
+  // Strict root schema key allowlist (fail closed on unknown fields).
+  for (const rootKey of Object.getOwnPropertyNames(doc)) {
+    if (
+      FORBIDDEN_PROTOTYPE_KEYS.has(rootKey) ||
+      FORBIDDEN_SECRET_FIELD_NAMES.has(rootKey.toLowerCase()) ||
+      ALLOWED_MCP_ROOT_KEYS.has(rootKey)
+    ) {
+      continue;
+    }
+    const keyPath = formatSafeMcpPath('$', rootKey);
+    errors.push({
+      code: 'MCP_UNKNOWN_FIELD',
+      path: keyPath,
+      message: `Unrecognized top-level template field is prohibited by strict INV-16 schema at ${keyPath}`,
+    });
+  }
 
   if (doc.schemaVersion !== 1) {
     errors.push({
@@ -1788,8 +2415,9 @@ function validateMcpConnectorTemplates(input, options = {}) {
 
   const seenIds = new Set();
   const connectorIds = [];
+  const connectorLimit = Math.min(doc.connectors.length, MAX_MCP_CONNECTORS);
 
-  for (let i = 0; i < doc.connectors.length; i += 1) {
+  for (let i = 0; i < connectorLimit; i += 1) {
     const conn = doc.connectors[i];
     const basePath = `$.connectors[${i}]`;
     if (!isPlainObject(conn)) {
@@ -1799,6 +2427,24 @@ function validateMcpConnectorTemplates(input, options = {}) {
         message: `Connector at ${basePath} must be a plain object`,
       });
       continue;
+    }
+
+    // Strict connector schema key allowlist (fail closed on unknown fields such as httpHeaders, args, extraTools).
+    for (const connKey of Object.getOwnPropertyNames(conn)) {
+      if (
+        FORBIDDEN_PROTOTYPE_KEYS.has(connKey) ||
+        FORBIDDEN_SECRET_FIELD_NAMES.has(connKey.toLowerCase()) ||
+        MCP_TOOL_ALIAS_SET.has(connKey) ||
+        ALLOWED_MCP_CONNECTOR_KEYS.has(connKey)
+      ) {
+        continue;
+      }
+      const keyPath = formatSafeMcpPath(basePath, connKey);
+      errors.push({
+        code: 'MCP_UNKNOWN_FIELD',
+        path: keyPath,
+        message: `Unrecognized connector field is prohibited by strict INV-16 schema at ${keyPath}`,
+      });
     }
 
     const connId = typeof conn.id === 'string' ? conn.id.trim() : '';
@@ -1947,12 +2593,14 @@ function validateMcpConnectorTemplates(input, options = {}) {
       }
     }
 
-    for (const aliasField of ['tools', 'allowedTools', 'toolScopes', 'scopes']) {
+    for (const aliasField of MCP_TOOL_ALIAS_FIELDS) {
       if (conn[aliasField] !== undefined) {
         const aliasList = Array.isArray(conn[aliasField]) ? conn[aliasField] : [conn[aliasField]];
+        let aliasHadMutating = false;
         for (let j = 0; j < aliasList.length; j += 1) {
           const check = validateMcpToolName(aliasList[j]);
           if (!check.ok) {
+            aliasHadMutating = true;
             errors.push({
               code: 'MCP_MUTATING_TOOL_SCOPE',
               ...(connId ? { connectorId: connId } : {}),
@@ -1960,6 +2608,14 @@ function validateMcpConnectorTemplates(input, options = {}) {
               message: `Connector "${connId || i}" (${aliasField}): ${check.reason}`,
             });
           }
+        }
+        if (!aliasHadMutating) {
+          errors.push({
+            code: 'MCP_UNKNOWN_FIELD',
+            ...(connId ? { connectorId: connId } : {}),
+            path: `${basePath}.${aliasField}`,
+            message: `Connector "${connId || i}": alias field "${aliasField}" is prohibited (use toolAllowlist only)`,
+          });
         }
       }
     }
@@ -2003,8 +2659,10 @@ module.exports = {
   DEFAULT_MCP_TEMPLATES_PATH,
   resolveEnclaveState,
   assertAllowlistedUrl,
+  assertAllowlistedBaseUrl,
   sanitizeUntrustedText,
   fenceExternalPayload,
+  fitAdapterResultToBudget,
   normalizeClearlyDefinedCoordinate,
   normalizeOsvQueryPackage,
   lookupClearlyDefined,

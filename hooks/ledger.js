@@ -50,7 +50,7 @@ const DEFAULT_LICENSE_POLICY = {
 const SENSITIVE_CHECKS = [
   {
     kind: 'secret',
-    regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/g,
+    regex: /-----BEGIN (?:[A-Z0-9-]{1,24}(?: [A-Z0-9-]{1,24}){0,4} )?PRIVATE KEY-----|(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/g,
   },
   {
     kind: 'url',
@@ -66,11 +66,11 @@ const SENSITIVE_CHECKS = [
   },
   {
     kind: 'email',
-    regex: /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g,
+    regex: /(?<![A-Za-z0-9_.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g,
   },
   {
     kind: 'internal-hostname',
-    regex: /\b[\w-]+(?:\.[\w-]+)*\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b/gi,
+    regex: /(?<![A-Za-z0-9_.-])[\w-]+(?:\.[\w-]+)*\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b/gi,
   },
   {
     kind: 'local-path',
@@ -95,7 +95,7 @@ function decodeBase64Candidate(token) {
   const hasStd = /[+/]/.test(token);
   const hasUrl = /[-_]/.test(token);
   if (hasStd && hasUrl) return null;
-  const stripped = token.replace(/=+$/, '');
+  const stripped = token.replace(/(?<!=)=+$/, '');
   if (stripped.length < 16 || stripped.length % 4 === 1) return null;
   const std = hasUrl ? stripped.replace(/-/g, '+').replace(/_/g, '/') : stripped;
   const padLen = (4 - (std.length % 4)) % 4;
@@ -130,7 +130,12 @@ function extractBase64DecodedStrings(text) {
   return results;
 }
 
-function collectJsonStrings(value, out = [], seen = new WeakSet()) {
+const MAX_COLLECT_DEPTH = 32;
+const MAX_COLLECT_NODES = 10000;
+
+function collectJsonStrings(value, out = [], seen = new WeakSet(), depth = 0, state = { nodes: 0 }) {
+  if (depth > MAX_COLLECT_DEPTH || state.nodes >= MAX_COLLECT_NODES) return out;
+  state.nodes += 1;
   if (typeof value === 'string') {
     if (value) out.push(value);
     return out;
@@ -139,11 +144,15 @@ function collectJsonStrings(value, out = [], seen = new WeakSet()) {
   if (seen.has(value)) return out;
   seen.add(value);
   if (Array.isArray(value)) {
-    for (const item of value) collectJsonStrings(item, out, seen);
+    for (const item of value) {
+      if (state.nodes >= MAX_COLLECT_NODES) break;
+      collectJsonStrings(item, out, seen, depth + 1, state);
+    }
   } else {
     for (const [k, v] of Object.entries(value)) {
+      if (state.nodes >= MAX_COLLECT_NODES) break;
       if (k) out.push(k);
-      collectJsonStrings(v, out, seen);
+      collectJsonStrings(v, out, seen, depth + 1, state);
     }
   }
   return out;
@@ -185,6 +194,17 @@ function findSensitiveMatch(text) {
   return null;
 }
 
+function safeSlice(str, maxLen) {
+  if (typeof str !== 'string' || maxLen <= 0) return '';
+  if (str.length <= maxLen) return str;
+  let sliced = str.slice(0, maxLen);
+  const lastCode = sliced.charCodeAt(sliced.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    sliced = sliced.slice(0, -1);
+  }
+  return sliced;
+}
+
 function sanitizeText(text, maxLen = 200) {
   if (typeof text !== 'string') return '';
   let out = text;
@@ -193,11 +213,13 @@ function sanitizeText(text, maxLen = 200) {
     out = out.replace(check.regex, '[redacted]');
     check.regex.lastIndex = 0;
   }
-  return out
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-    .slice(0, maxLen);
+  return safeSlice(
+    out
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim(),
+    maxLen
+  );
 }
 
 function sanitizeStringList(list, maxItems = 24, maxLen = 180) {
@@ -217,7 +239,8 @@ function sanitizeSlug(raw, fallback = 'default') {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^-+/, '')
+    .replace(/(?<!-)-+$/, '')
     .slice(0, 64);
   return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(cleaned) ? cleaned : fallback;
 }
@@ -497,7 +520,13 @@ function resolveStorePath(root = process.cwd(), env = process.env, sharedOverrid
 function setGitExclude(root, excluded) {
   try {
     const gitDir = path.join(path.resolve(root), '.git');
-    if (!fs.existsSync(gitDir) || !fs.statSync(gitDir).isDirectory()) return;
+    let gitSt;
+    try {
+      gitSt = fs.lstatSync(gitDir);
+    } catch {
+      return;
+    }
+    if (gitSt.isSymbolicLink() || !gitSt.isDirectory()) return;
     const infoDir = path.join(gitDir, 'info');
     fs.mkdirSync(infoDir, { recursive: true });
     const excludeFile = path.join(infoDir, 'exclude');
@@ -820,7 +849,8 @@ function readVibesSummary(root = process.cwd()) {
   const incidentsDir = path.join(auditDir, 'incidents');
   if (fs.existsSync(incidentsDir)) {
     try {
-      if (fs.statSync(incidentsDir).isDirectory()) {
+      const incSt = fs.lstatSync(incidentsDir);
+      if (!incSt.isSymbolicLink() && incSt.isDirectory()) {
         incidents = fs
           .readdirSync(incidentsDir)
           .filter((name) => !name.startsWith('.'))

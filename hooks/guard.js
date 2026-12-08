@@ -100,7 +100,7 @@ const IMMUTABLE_AUDIT_ENTRIES = [
 
 // High-confidence secret & live API key detectors (active in full & paranoid modes).
 const SECRET_PATTERNS = [
-  { label: 'private key block', regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/ },
+  { label: 'private key block', regex: /-----BEGIN (?:[A-Z0-9-]{1,24}(?: [A-Z0-9-]{1,24}){0,4} )?PRIVATE KEY-----/ },
   { label: 'AWS access key', regex: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
   { label: 'GitHub token', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
   { label: 'Slack token', regex: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/ },
@@ -138,23 +138,88 @@ const OVERCLAIM_NEGATION_RE =
 const VIRAL_LICENSE_RE =
   /\b(?:AGPL-3\.0(?:-only|-or-later)?|GPL-3\.0(?:-only|-or-later)?|GPL-2\.0(?:-only|-or-later)?|SSPL-1\.0|BUSL-1\.1)\b/i;
 
+// Strictly O(N) shell-command safety detectors (zero polynomial backtracking on repeated keywords).
+function splitShellLinesAndChains(raw) {
+  return String(raw || '').split(/[\r\n;&]+/);
+}
+
+function hasPipedRemoteShell(raw) {
+  for (const chain of splitShellLinesAndChains(raw)) {
+    if (!chain.includes('|')) continue;
+    const pipes = chain.split('|');
+    for (let i = 0; i < pipes.length - 1; i += 1) {
+      if (/\b(?:curl|wget)\b/i.test(pipes[i]) && /^\s*(?:sudo\s+)?(?:ba|z|da|a|k)?sh\b/i.test(pipes[i + 1])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasDisabledTlsCommand(raw) {
+  const s = String(raw || '');
+  if (
+    /\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?/i.test(s) ||
+    /\bGIT_SSL_NO_VERIFY\s*=\s*(?:1|true)\b/i.test(s) ||
+    /\brejectUnauthorized\s*:\s*false\b/i.test(s)
+  ) {
+    return true;
+  }
+  for (const line of s.split(/[\r\n]+/)) {
+    if (/\bgit\s+config\b/i.test(line) && /\bhttp\.sslVerify\s+false\b/i.test(line)) {
+      const gitIdx = line.search(/\bgit\s+config\b/i);
+      const sslIdx = line.search(/\bhttp\.sslVerify\s+false\b/i);
+      if (gitIdx >= 0 && sslIdx > gitIdx) return true;
+    }
+    for (const seg of line.split(/[;&|]+/)) {
+      const curlIdx = seg.search(/\bcurl\b/i);
+      if (curlIdx >= 0 && /\s(?:-k|--insecure)\b/i.test(seg.slice(curlIdx + 4))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasWorldWritableChmod(raw) {
+  for (const seg of String(raw || '').split(/[\r\n;&|]+/)) {
+    const chmodIdx = seg.search(/\bchmod\b/i);
+    if (chmodIdx >= 0 && /\b(?:0?777|a\+rwx|o\+w)\b/i.test(seg.slice(chmodIdx + 5))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasGitNoVerify(raw) {
+  const s = String(raw || '');
+  if (/\bgit\s+commit\s+-[a-zA-Z]*n[a-zA-Z]*\b/i.test(s)) return true;
+  for (const seg of s.split(/[\r\n;&|]+/)) {
+    const gitMatch = /\bgit\s+(?:commit|push|merge)\b/i.exec(seg);
+    if (gitMatch && /\s--no-verify\b/i.test(seg.slice(gitMatch.index + gitMatch[0].length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Unsafe shell & TLS bypasses (EL-04: active at default full level as well as paranoid).
 const UNSAFE_SHELL = [
   {
     label: 'piped remote script execution (curl|sh / wget|sh)',
-    regex: /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|a|k)?sh\b/i,
+    regex: { test: hasPipedRemoteShell },
   },
   {
     label: 'disabled TLS certificate verification',
-    regex: /\bcurl\b[^\n;&|]*\s(?:-k|--insecure)\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?|\bGIT_SSL_NO_VERIFY\s*=\s*(?:1|true)\b|\bgit\s+config\b[^\n]*http\.sslVerify\s+false\b|\brejectUnauthorized\s*:\s*false\b/i,
+    regex: { test: hasDisabledTlsCommand },
   },
   {
     label: 'world-writable permissions (chmod 777 / a+rwx / o+w)',
-    regex: /\bchmod\b[^;&|\n]*\b(?:0?777|a\+rwx|o\+w)\b/i,
+    regex: { test: hasWorldWritableChmod },
   },
   {
     label: 'git hook bypass (git commit/push --no-verify)',
-    regex: /\bgit\s+(?:commit|push|merge)\b[^;&|\n]*--no-verify\b|\bgit\s+commit\s+-[a-zA-Z]*n[a-zA-Z]*\b/i,
+    regex: { test: hasGitNoVerify },
   },
 ];
 
@@ -171,7 +236,7 @@ const UNTRUSTED_TRUST_TIER_RE =
   /(?:["']trustTier["']\s*:\s*["']untrusted["']|\btrustTier\s*:\s*["']?untrusted["']?)/i;
 
 const REGULATED_METADATA_RE =
-  /(?:["'](?:scope|classification)["']\s*:\s*["'](?:cmmc|finsec|hipaa)["']|^\s*(?:scope|classification)\s*:\s*["']?(?:cmmc|finsec|hipaa)["']?|["']allowGlobalExport["']\s*:\s*false)/im;
+  /(?:["'](?:scope|classification)["']\s*:\s*["'](?:cmmc|finsec|hipaa)["']|^[ \t]*(?:scope|classification)\s*:\s*["']?(?:cmmc|finsec|hipaa)["']?|["']allowGlobalExport["']\s*:\s*false)/im;
 
 function stripInvisiblePathChars(str) {
   return String(str || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '');
@@ -189,7 +254,8 @@ function normalizePosixPath(rawPath, cwdPosix = '') {
   if (!rawPath) return '';
   let stripped = stripInvisiblePathChars(String(rawPath))
     .trim()
-    .replace(/^['"`]+|['"`]+$/g, '');
+    .replace(/^['"`]+/, '')
+    .replace(/(?<!['"`])['"`]+$/, '');
   if (!stripped) return '';
   if (stripped.includes('\\u') || stripped.includes('\\x') || stripped.includes('\\/')) {
     stripped = unescapeJsonText(stripped);
@@ -233,7 +299,7 @@ function resolveRealPathBestEffort(rawPath, cwd = process.cwd()) {
 
 function resolveFileTarget(rawPath, cwd) {
   if (!rawPath) return { raw: '', normPosix: '', absPosix: '', realPosix: '', basename: '', realBasename: '' };
-  const cleaned = String(rawPath).trim().replace(/^['"`]+|['"`]+$/g, '');
+  const cleaned = String(rawPath).trim().replace(/^['"`]+/, '').replace(/(?<!['"`])['"`]+$/, '');
   const normPosix = normalizePosixPath(cleaned);
   const absRaw = cwd && !path.isAbsolute(cleaned) ? path.resolve(cwd, cleaned) : path.resolve(cleaned);
   const absPosix = normalizePosixPath(absRaw);
@@ -277,8 +343,8 @@ function classifyProtectedImmutableTarget(normPosix) {
 function classifyCrewMemoryTarget(rawPath, cwd, env = process.env) {
   if (!rawPath) return null;
   const target = resolveFileTarget(rawPath, cwd);
-  const crewRootPosix = normalizePosixPath(path.resolve(crewConfigDir(env))).replace(/\/+$/, '');
-  const crewRealPosix = resolveRealPathBestEffort(crewRootPosix, cwd).replace(/\/+$/, '');
+  const crewRootPosix = normalizePosixPath(path.resolve(crewConfigDir(env))).replace(/(?<!\/)\/+$/, '');
+  const crewRealPosix = resolveRealPathBestEffort(crewRootPosix, cwd).replace(/(?<!\/)\/+$/, '');
   const candidates = [...new Set([target.realPosix, target.absPosix, target.normPosix].filter(Boolean))];
   const roots = [...new Set([crewRootPosix, crewRealPosix].filter(Boolean))];
 
@@ -603,12 +669,62 @@ function extractRedirectTargets(segment) {
   return targets;
 }
 
+const INLINE_SCRIPT_WRITE_CALL_RE =
+  /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|os\.symlink)\b/i;
+
+function hasPathWriteCallLinear(segment) {
+  const s = String(segment || '');
+  let pos = 0;
+  while (pos < s.length) {
+    const idx = s.indexOf('Path(', pos);
+    if (idx === -1) return false;
+    if (idx > 0 && /[A-Za-z0-9_$]/.test(s[idx - 1])) {
+      pos = idx + 5;
+      continue;
+    }
+    const closeIdx = s.indexOf(')', idx + 5);
+    if (closeIdx === -1) return false;
+    if (closeIdx - idx > 1 && /^\.(?:write_text|write_bytes|unlink)\b/i.test(s.slice(closeIdx + 1, closeIdx + 24))) {
+      return true;
+    }
+    pos = idx + 5;
+  }
+  return false;
+}
+
+function hasOpenWriteCallLinear(segment) {
+  const s = String(segment || '');
+  const lower = s.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const idx = lower.indexOf('open', pos);
+    if (idx === -1) return false;
+    if (idx > 0 && /[a-z0-9_$]/.test(lower[idx - 1])) {
+      pos = idx + 4;
+      continue;
+    }
+    let j = idx + 4;
+    while (j < lower.length && (lower[j] === ' ' || lower[j] === '\t')) j += 1;
+    if (lower[j] !== '(') {
+      pos = idx + 4;
+      continue;
+    }
+    const closeIdx = lower.indexOf(')', j + 1);
+    const windowEnd = closeIdx === -1 ? Math.min(lower.length, j + 256) : Math.min(closeIdx, j + 256);
+    if (/['"][wax+]+['"]/.test(lower.slice(j + 1, windowEnd))) {
+      return true;
+    }
+    pos = closeIdx === -1 ? j + 1 : closeIdx + 1;
+  }
+  return false;
+}
+
 function extractInlineScriptWriteTargets(segment, tokens = []) {
   const targets = [];
   const hasScriptWrite =
-    /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|rename(?:Sync)?|truncate(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?|createWriteStream|shutil\.rmtree|os\.remove|os\.unlink|os\.rename|os\.symlink|Path\([^)]+\)\.(?:write_text|write_bytes|unlink)|open\s*\([^)]*['"][wax+]+['"])/i.test(
-      segment
-    );
+    INLINE_SCRIPT_WRITE_CALL_RE.test(segment) ||
+    hasPathWriteCallLinear(segment) ||
+    hasOpenWriteCallLinear(segment);
   if (!hasScriptWrite) return targets;
 
   const sources = [segment, ...tokens];
@@ -803,8 +919,17 @@ function checkViralLicenseAddition(basename, resulting, snippets) {
         }
       } catch { /* fall through to text check */ }
     }
+    let hasViralLicenseSnippet = false;
+    const licFieldRe = /"license"\s*:\s*"([^"\r\n]{1,256})"/gi;
+    let licMatch;
+    while ((licMatch = licFieldRe.exec(combinedSnippets)) !== null) {
+      if (VIRAL_LICENSE_RE.test(licMatch[1])) {
+        hasViralLicenseSnippet = true;
+        break;
+      }
+    }
     if (
-      /"license"\s*:\s*"[^"]*(?:AGPL-3\.0|GPL-3\.0|GPL-2\.0|SSPL-1\.0|BUSL-1\.1)[^"]*"/i.test(combinedSnippets) &&
+      hasViralLicenseSnippet &&
       !/reviewOverride/i.test(fullText + '\n' + combinedSnippets)
     ) {
       return 'Blocked unapproved viral copyleft license addition in package.json under strict/paranoid mode without explicit reviewOverride.';

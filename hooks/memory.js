@@ -1550,7 +1550,7 @@ function extractTokens(input) {
   const text = Array.isArray(input) ? input.join(' ') : String(input || '');
   const tokens = new Set();
   for (const part of text.toLowerCase().split(/[^a-z0-9._-]+/)) {
-    const trimmed = part.replace(/^[-._]+|[-._]+$/g, '');
+    const trimmed = part.replace(/^[-._]+/, '').replace(/(?<![-._])[-._]+$/, '');
     if (trimmed.length >= 2 && !QUERY_STOPWORDS.has(trimmed)) {
       tokens.add(trimmed);
     }

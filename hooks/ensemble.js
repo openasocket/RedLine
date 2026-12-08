@@ -155,7 +155,7 @@ const NON_CORE_MIN_PRIORITY = 200;
 const DESCRIPTOR_UNSAFE_CHECKS = [
   {
     kind: 'secret',
-    regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/,
+    regex: /-----BEGIN (?:[A-Z0-9-]{1,24}(?: [A-Z0-9-]{1,24}){0,4} )?PRIVATE KEY-----|(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/,
   },
   {
     kind: 'url',
@@ -200,7 +200,7 @@ function decodeBase64Snippet(token) {
   const hasStd = /[+/]/.test(token);
   const hasUrl = /[-_]/.test(token);
   if (hasStd && hasUrl) return null;
-  const stripped = token.replace(/=+$/, '');
+  const stripped = token.replace(/(?<!=)=+$/, '');
   if (stripped.length < 16 || stripped.length % 4 === 1) return null;
   const std = hasUrl ? stripped.replace(/-/g, '+').replace(/_/g, '/') : stripped;
   const padded = std + '='.repeat((4 - (std.length % 4)) % 4);
