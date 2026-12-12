@@ -36,6 +36,20 @@ const {
   evaluateToolingRuntime,
   buildToolingContextLine,
 } = require('./tooling');
+const {
+  maybeSpawnBackgroundUpdateCheck,
+} = require('../lib/auto-update');
+
+function triggerSoloAutoUpdate(env = process.env, opts = {}) {
+  try {
+    return maybeSpawnBackgroundUpdateCheck({
+      env,
+      ...opts,
+    });
+  } catch {
+    return { spawned: false, reason: 'error' };
+  }
+}
 
 function resolveMemoryBudget(env = process.env) {
   const raw = Number(env.REDLINE_MEMORY_MAX_TOKENS);
@@ -143,6 +157,8 @@ async function main() {
 
 async function _runActivatedSessionStart() {
   const input = await readInput();
+  // Zero-token, <1 ms non-blocking daily solo auto-update trigger (0 extra stdout bytes).
+  triggerSoloAutoUpdate(process.env);
   const sessionId = input.session_id || input.sessionId || '';
   const cwd = input.cwd || process.cwd();
   const sDir = typeof stateDir === 'function' ? stateDir(process.env) : null;
@@ -176,6 +192,7 @@ module.exports = {
   resolveMemoryBudget,
   resolveCompartmentScope,
   buildSessionStartContext,
+  triggerSoloAutoUpdate,
 };
 
 module.exports.buildFullContext = function buildFullContext(input = {}, env = process.env, _ens = null, levelOverride = null) {

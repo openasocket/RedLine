@@ -1,6 +1,6 @@
 {
   "name": "redline",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.",
   "license": "AGPL-3.0-only",
@@ -14,7 +14,8 @@
     "redline-install-tools": "./scripts/install-tools.js",
     "redline-audit": "./engine/legal-audit.js",
     "redline-laws": "./engine/laws-sync.js",
-    "redline-web": "./engine/web-scanner.js"
+    "redline-web": "./engine/web-scanner.js",
+    "redline-update": "./lib/auto-update.js"
   },
   "files": [
     "AGENTS.md",
@@ -60,6 +61,8 @@
     "laws:status": "node engine/laws-sync.js status --json",
     "laws:sync": "node engine/laws-sync.js sync",
     "web:rules": "node engine/web-rules-blob.js",
+    "update:status": "node lib/auto-update.js status --json",
+    "update:check": "node lib/auto-update.js check --json",
     "assets": "node scripts/build-assets.mjs"
   }
 }
