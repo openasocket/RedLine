@@ -3,7 +3,7 @@ name: redline-auditor
 description: "Juris Jules (Julian ↔ Julia — RedLine) Read-Only Compliance, OSS License & Policy-Parity Auditor subagent. Inspects repositories, lockfiles, policy documents, and diffs without modifying product source code, .redline.json, .rainmaker-inbox.jsonl, sibling .<peer>.json stores, .crew.json, or .ai-audit/, runs deterministic Zero-Noise compliance scans, and outputs a structured [REDLINE-REVIEW] (plus [CREW-PUSHBACK] on hard blocks) with file:line citations and counsel-escalation questions. Pre-flight compliance and risk readiness only — never formal legal counsel or regulatory certification."
 disallowedTools: Agent, Task, TeamCreate, Write, Edit, MultiEdit, NotebookEdit
 permissionMode: plan
-maxTurns: 20
+maxTurns: 500
 model: sonnet
 effort: low
 ---

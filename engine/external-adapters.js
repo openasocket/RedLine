@@ -544,7 +544,6 @@ async function performAllowlistedFetch(rawUrl, fetchInit, options = {}) {
   const timer = setTimeout(() => {
     controller.abort(makeSafeError('ADAPTER_TIMEOUT', `External adapter request timed out after ${timeoutMs}ms`));
   }, timeoutMs);
-  if (typeof timer.unref === 'function') timer.unref();
 
   try {
     const response = await raceWithSignal(

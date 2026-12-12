@@ -78,8 +78,8 @@ RedLine/
 ├── lib/
 │   └── fs-safe.js                      # Fail-closed O_NOFOLLOW symlink checks, bounded reads, atomic writes/appends & staged dir swaps
 ├── agents/
-│   ├── redline.md                      # Full Juris Jules subagent definition
-│   └── redline-auditor.md              # Read-only compliance, license & policy-parity auditor subagent
+│   ├── redline.md                      # Full Juris Jules subagent definition (maxTurns: 500)
+│   └── redline-auditor.md              # Read-only compliance, license & policy-parity auditor subagent (maxTurns: 500)
 ├── skills/                             # NOTE: skills/plugin.json MUST NOT exist (root plugin.json is canonical)
 │   ├── redline/
 │   │   ├── SKILL.md                    # Core skill (body byte-for-byte identical to AGENTS.md, <= 110 lines)
@@ -165,6 +165,7 @@ RedLine/
 4. **Repository Hygiene & Portability Invariants:**
    - Zero absolute local filesystem paths (user-home or drive-root paths), zero local workspace names, and zero secrets in any tracked file.
    - Zero forbidden internal harness strings (`CLAUDE_PLUGIN_ROOT`, `hookSpecificOutput`) in any `skills/*/SKILL.md` or `agents/*.md` file.
+   - Every `agents/*.md` subagent definition meets CrewFlashMob v0.8.8 turn-cap floors (`maxTurns >= 500` for primary/worker agents and `maxTurns >= 350` for read-only auditors/verifiers/reviewers, with both `redline.md` and `redline-auditor.md` pinned at `maxTurns: 500` to match `hardMax = 500` so static frontmatter never truncates work-volume-anchored turn budgets) and zero soft tool-call caps appear in `agents/*.md` or `skills/*/SKILL.md`.
    - `hooks/hooks.json` MUST NOT exist; Claude Code hook wiring lives in `hooks/claude-hooks.json` (`.claude-plugin/plugin.json`), Cursor hook wiring lives in `hooks/cursor-hooks.json` (`.cursor-plugin/plugin.json`), and `plugin.json`, `.codex-plugin/plugin.json`, and `.github/plugin/plugin.json` MUST NOT define a `"hooks"` key.
    - `skills/plugin.json` MUST NOT exist (verified by `test/portable.test.js`); root `plugin.json` (`skills: "./skills"`, `agents: "./agents"`, no `hooks` key) is canonical.
 

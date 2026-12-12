@@ -1130,3 +1130,93 @@ test('package.json defines a tight "files" allowlist and npm pack --dry-run --js
     assert.equal(packedSet.has(rel), true, `Expected required file missing from npm pack tarball: ${rel}`);
   }
 });
+
+// ============================================================================
+// CrewFlashMob v0.8.8 Fleet Turn-Cap Alignment Regression Guards
+// ============================================================================
+
+test('All agents/*.md turn caps meet CrewFlashMob v0.8.8 floors (>= 500 primary/worker, >= 350 read-only auditor/verifier/reviewer) and skills/agents contain zero soft tool-call caps', () => {
+  const CREW_FLASHMOB_HARD_MAX = 500;
+  const CREW_FLASHMOB_READONLY_FLOOR = 350;
+
+  const agentsDir = path.join(REPO_ROOT, 'agents');
+  const agentFiles = fs
+    .readdirSync(agentsDir, { withFileTypes: true })
+    .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
+    .map((ent) => ent.name)
+    .sort();
+
+  assert.ok(agentFiles.length >= 2, 'Expected at least redline.md and redline-auditor.md in agents/');
+
+  const softToolCallCapRe =
+    /\b(?:at\s+most|no\s+more\s+than|up\s+to|max(?:imum)?|<=)\s+\d+\s+tool[- ]?calls?\b|\btool[- ]?calls?\s*(?:<=|cap|limit)\s*\d+\b/i;
+
+  for (const file of agentFiles) {
+    const rel = `agents/${file}`;
+    const raw = fs.readFileSync(path.join(agentsDir, file), 'utf8');
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `${rel} must begin with YAML frontmatter`);
+
+    const turnMatches = [...fmMatch[1].matchAll(/^(maxTurns|max_turns):\s*(\d+)\s*$/gm)];
+    assert.ok(turnMatches.length >= 1, `${rel} frontmatter must declare maxTurns / max_turns`);
+
+    const isReadOnlyAuditorOrVerifier = /auditor|verifier|checker|reviewer/i.test(file);
+    const minAllowed = isReadOnlyAuditorOrVerifier ? CREW_FLASHMOB_READONLY_FLOOR : CREW_FLASHMOB_HARD_MAX;
+
+    for (const m of turnMatches) {
+      const value = Number.parseInt(m[2], 10);
+      assert.ok(
+        Number.isInteger(value) && value >= minAllowed,
+        `${rel} sets ${m[1]}: ${value}, below CrewFlashMob v0.8.8 floor (${minAllowed}; hardMax=${CREW_FLASHMOB_HARD_MAX})`
+      );
+    }
+
+    assert.equal(
+      softToolCallCapRe.test(raw),
+      false,
+      `${rel} must not contain soft tool-call caps that undercut CrewFlashMob turn budgets`
+    );
+  }
+
+  // Verify no skills/*/SKILL.md introduces a low maxTurns/max_turns or soft tool-call cap
+  const skillsDir = path.join(REPO_ROOT, 'skills');
+  for (const ent of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!ent.isDirectory()) continue;
+    const rel = `skills/${ent.name}/SKILL.md`;
+    const skillPath = path.join(skillsDir, ent.name, 'SKILL.md');
+    if (!fs.existsSync(skillPath)) continue;
+    const raw = fs.readFileSync(skillPath, 'utf8');
+
+    assert.equal(
+      softToolCallCapRe.test(raw),
+      false,
+      `${rel} must not contain soft tool-call caps that undercut CrewFlashMob turn budgets`
+    );
+
+    for (const m of raw.matchAll(/\b(maxTurns|max_turns)\s*[:=]\s*(\d+)\b/g)) {
+      const value = Number.parseInt(m[2], 10);
+      assert.ok(
+        value >= CREW_FLASHMOB_HARD_MAX,
+        `${rel} sets ${m[1]}=${value}, below CrewFlashMob v0.8.8 floor (${CREW_FLASHMOB_HARD_MAX})`
+      );
+    }
+  }
+
+  // Verify no runtime/hook/engine/script JS module hardcodes maxTurns/max_turns below CrewFlashMob's floor
+  for (const dirName of ['engine', 'hooks', 'scripts', 'lib', 'pi-extension', '.opencode/plugins']) {
+    const absDir = path.join(REPO_ROOT, dirName);
+    if (!fs.existsSync(absDir)) continue;
+    for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !/\.(?:c?js|mjs)$/.test(ent.name)) continue;
+      const rel = `${dirName}/${ent.name}`;
+      const raw = fs.readFileSync(path.join(absDir, ent.name), 'utf8');
+      for (const m of raw.matchAll(/\b(maxTurns|max_turns)\s*[:=]\s*(\d+)\b/g)) {
+        const value = Number.parseInt(m[2], 10);
+        assert.ok(
+          value >= CREW_FLASHMOB_HARD_MAX,
+          `${rel} hardcodes ${m[1]}=${value}, below CrewFlashMob v0.8.8 floor (${CREW_FLASHMOB_HARD_MAX})`
+        );
+      }
+    }
+  }
+});

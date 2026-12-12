@@ -1,6 +1,6 @@
 {
   "name": "redline",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Pre-flight legal, privacy, OSS license, and platform-policy risk readiness that keeps Policies matched to Code, dependencies License-Clean, and launches Regulatory-Ready without ever masquerading as formal legal counsel.",
   "license": "AGPL-3.0-only",
