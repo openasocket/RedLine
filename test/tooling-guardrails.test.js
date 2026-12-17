@@ -109,12 +109,47 @@ test('every skills/*/SKILL.md (including skills/redline-web/) obeys description 
   assert.ok(webSkillBytes <= 6144, `skills/redline-web/SKILL.md is ${webSkillBytes} B (aim <= 6 KiB)`);
 });
 
-test('primary skills/redline/SKILL.md and AGENTS.md include a compact (<= 480 B) standalone Micro-Spark hook covering gate, triggers, Wave 1 exclusion, format, and toggle', () => {
+test('primary skills/redline/SKILL.md and AGENTS.md include a compact (<= 480 B) standalone Micro-Spark hook covering gate, triggers, Wave 1 exclusion, format, toggle, and SKILL.md budgets', () => {
   const MAX_MICROSPARK_HOOK_BYTES = 480;
-  const agentsRaw = fs.readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8');
-  const skillRaw = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'redline', 'SKILL.md'), 'utf8');
-  const fmMatch = skillRaw.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/);
+  const MAX_PRIMARY_SKILL_BYTES = 6144;
+  const MAX_AGENTS_MD_BYTES = 4400; // keeps hooks/session-start.js empty-workspace stdout <= 1,100 est. tokens
+  const agentsPath = path.join(REPO_ROOT, 'AGENTS.md');
+  const skillPath = path.join(REPO_ROOT, 'skills', 'redline', 'SKILL.md');
+  const openaiPath = path.join(REPO_ROOT, 'skills', 'redline', 'agents', 'openai.yaml');
+
+  const agentsRaw = fs.readFileSync(agentsPath, 'utf8');
+  const skillRaw = fs.readFileSync(skillPath, 'utf8');
+
+  // (e) SKILL.md byte budget + disable-model-invocation: true + description <= 140 B
+  const skillBytes = Buffer.byteLength(skillRaw, 'utf8');
+  const agentsBytes = Buffer.byteLength(agentsRaw, 'utf8');
+  assert.ok(
+    skillBytes <= MAX_SKILL_FILE_BYTES && skillBytes <= MAX_PRIMARY_SKILL_BYTES,
+    `skills/redline/SKILL.md is ${skillBytes} B (must be <= ${MAX_PRIMARY_SKILL_BYTES} B and <= ${MAX_SKILL_FILE_BYTES} B)`
+  );
+  assert.ok(
+    agentsBytes <= MAX_AGENTS_MD_BYTES,
+    `AGENTS.md is ${agentsBytes} B (must be <= ${MAX_AGENTS_MD_BYTES} B to preserve session-start token budget)`
+  );
+
+  const fmMatch = skillRaw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n+/);
   assert.ok(fmMatch, 'skills/redline/SKILL.md missing YAML frontmatter');
+  const fm = fmMatch[1];
+  const descMatch = fm.match(/^description:\s*"?(.*?)"?\s*$/m);
+  assert.ok(descMatch && descMatch[1].length > 0, 'skills/redline/SKILL.md missing single-line description');
+  assert.equal(descMatch[1].includes('\n'), false, 'skills/redline/SKILL.md description must be single-line');
+  const descBytes = Buffer.byteLength(descMatch[1], 'utf8');
+  assert.ok(
+    descBytes <= MAX_SKILL_DESCRIPTION_BYTES,
+    `skills/redline/SKILL.md description is ${descBytes} UTF-8 bytes (must be <= ${MAX_SKILL_DESCRIPTION_BYTES} B)`
+  );
+  assert.match(fm, /^disable-model-invocation:\s*true\s*$/m, 'skills/redline/SKILL.md must set disable-model-invocation: true');
+  assert.match(
+    fs.readFileSync(openaiPath, 'utf8'),
+    /allow_implicit_invocation:\s*false/,
+    'skills/redline/agents/openai.yaml must set allow_implicit_invocation: false'
+  );
+
   const skillBody = skillRaw.slice(fmMatch[0].length);
   assert.equal(skillBody, agentsRaw, 'skills/redline/SKILL.md body must match AGENTS.md byte-for-byte');
 
@@ -125,8 +160,12 @@ test('primary skills/redline/SKILL.md and AGENTS.md include a compact (<= 480 B)
     const lines = content.split('\n');
     const msIndex = lines.findIndex((line) => /\*\*Micro-Spark:\*\*/.test(line));
     const graphIndex = lines.findIndex((line) => /\*\*Graph Nav:\*\*/.test(line));
+    const stIndex = lines.findIndex((line) => /\*\*SlopTimize/.test(line));
     assert.ok(msIndex >= 0, `${label} must include a standalone Micro-Spark bullet`);
-    assert.ok(graphIndex >= 0 && Math.abs(msIndex - graphIndex) <= 2, `${label} Micro-Spark bullet must sit beside Graph Nav / SlopTimize`);
+    assert.ok(
+      graphIndex >= 0 && stIndex >= 0 && Math.abs(msIndex - graphIndex) <= 2,
+      `${label} Micro-Spark bullet must sit beside Graph Nav / SlopTimize`
+    );
 
     const msLines = lines.filter((line) => /Micro-Spark|CREW_MICROSPARK|SPARK_HYPOTHESIS/.test(line));
     assert.equal(msLines.length, 1, `${label} Micro-Spark hook must stay a single compact bullet`);
@@ -138,30 +177,60 @@ test('primary skills/redline/SKILL.md and AGENTS.md include a compact (<= 480 B)
       `${label} Micro-Spark hook is ${hookBytes} B (must be <= ${MAX_MICROSPARK_HOOK_BYTES} B)`
     );
 
-    // Gate & zero-bloat skip
+    // (a) Gate & zero-bloat skip conditions
     assert.match(hookLine, /CREW_MICROSPARK!=off\/0\/false/, `${label} must gate on CREW_MICROSPARK`);
     assert.match(hookLine, /CREW_MICROSPARK_STANDALONE!=0\/false/, `${label} must gate on CREW_MICROSPARK_STANDALONE`);
     assert.match(hookLine, /\$CREW_CONFIG_DIR\/microspark\.json/, `${label} must reference $CREW_CONFIG_DIR/microspark.json`);
     assert.match(hookLine, /personas\.redline/, `${label} must reference personas.redline override`);
     assert.match(hookLine, /command -v crew-flashmob/, `${label} must check crew-flashmob availability`);
-    assert.match(hookLine, /persona-contract/, `${label} must reference persona-contract`);
-    assert.match(hookLine, /toggle/, `${label} must reference toggle command`);
-    assert.match(hookLine, /0-tok skip|skip/i, `${label} must document zero-token skip`);
+    assert.match(hookLine, /else\/trivial 0-tok skip/, `${label} must enforce zero-token skip when gated off or trivial`);
 
-    // When (RedLine triggers + Wave 1 exclusion)
-    assert.match(hookLine, /When:/, `${label} must state WHEN to use Micro-Spark`);
-    assert.match(hookLine, /privacy\/compliance/i, `${label} must list privacy/compliance trigger`);
-    assert.match(hookLine, /data/i, `${label} must list data review trigger`);
-    assert.match(hookLine, /Wave 2/i, `${label} must list Wave 2 sharpen trigger`);
-    assert.match(hookLine, /(?:no|never)\s+Wave 1/i, `${label} must explicitly exclude Wave 1 divergence`);
+    // (b) RedLine standalone triggers (WHEN to use)
+    const whenMatch = hookLine.match(/When:\s*([^.]+)\./);
+    assert.ok(whenMatch, `${label} must state WHEN to use Micro-Spark`);
+    const whenClause = whenMatch[1];
+    assert.match(whenClause, /privacy\/compliance/i, `${label} must list privacy/compliance trigger`);
+    assert.match(whenClause, /data review/i, `${label} must list data review trigger`);
+    assert.match(whenClause, /Wave 2 sharpen/i, `${label} must list Wave 2 sharpen trigger`);
 
-    // How (1 zero-tool check + canonical SPARK_HYPOTHESIS wire format)
-    assert.match(hookLine, /How:/, `${label} must state HOW to use Micro-Spark`);
-    assert.match(hookLine, /zero-tool/i, `${label} must require a zero-tool check`);
+    // (d) Wave 1 divergence exclusion (Wave 2 sharpen / standalone only)
+    assert.match(whenClause, /(?:no|never)\s+Wave 1/i, `${label} must explicitly exclude Wave 1 divergence`);
+    const wave1Matches = hookLine.match(/Wave 1/gi) || [];
+    const negatedWave1Matches = hookLine.match(/(?:no|never)\s+Wave 1/gi) || [];
+    assert.equal(
+      wave1Matches.length,
+      negatedWave1Matches.length,
+      `${label} must only mention Wave 1 in an explicit exclusion (never as a trigger)`
+    );
+
+    // (c) SPARK_HYPOTHESIS | format & toggle command (HOW to use)
     assert.match(
       hookLine,
-      /SPARK_HYPOTHESIS \| id=SPK-## \| breaks=A#\|none \| target=.* \| hypothesis=.* \| check=/,
-      `${label} must include canonical SPARK_HYPOTHESIS wire format`
+      /`microspark persona-contract\|toggle --persona redline`/,
+      `${label} must document exact crew-flashmob persona-contract and toggle command for redline`
+    );
+    const howMatch = hookLine.match(/How:\s*(.+)$/);
+    assert.ok(howMatch, `${label} must state HOW to use Micro-Spark`);
+    const howClause = howMatch[1];
+    assert.match(howClause, /1 zero-tool check/i, `${label} must require 1 zero-tool check`);
+    assert.match(howClause, /legal\/privacy\/data-min/i, `${label} must anchor the check to RedLine's legal/privacy/data-min lens`);
+    assert.match(howClause, /1-3\s+`SPARK_HYPOTHESIS \|/, `${label} must bound output to 1-3 SPARK_HYPOTHESIS lines`);
+    assert.match(
+      howClause,
+      /`SPARK_HYPOTHESIS \| id=SPK-## \| breaks=A#\|none \| target= \| hypothesis= \| check=`/,
+      `${label} must include exact canonical SPARK_HYPOTHESIS wire format`
+    );
+  }
+
+  // Zero-bloat guarantee: secondary skills must not duplicate the standalone Micro-Spark hook
+  const skillsRoot = path.join(REPO_ROOT, 'skills');
+  for (const entry of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === 'redline') continue;
+    const siblingRaw = fs.readFileSync(path.join(skillsRoot, entry.name, 'SKILL.md'), 'utf8');
+    assert.equal(
+      /CREW_MICROSPARK|SPARK_HYPOTHESIS/.test(siblingRaw),
+      false,
+      `skills/${entry.name}/SKILL.md must not duplicate the standalone Micro-Spark hook`
     );
   }
 });
