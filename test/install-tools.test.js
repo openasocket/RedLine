@@ -742,6 +742,117 @@ test('Option A crew-graph solo installer verifies SHA-256 prebuilt release, fall
   assert.equal(cliOwnedJson.results[0].status, 'managed-by-crew-flashmob');
 });
 
+test('crew-graph offline version check mirrors MIN_CREW_GRAPH_VERSION=0.4.0, detects outdated binaries, supports --upgrade, and hard-blocks --enclave', (t) => {
+  const tmp = makeTempDir('rl-cg-ver-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  assert.equal(installer.MIN_CREW_GRAPH_VERSION, '0.4.0');
+  assert.equal(installer.TOOL_CATALOG['crew-graph'].minVersion, '0.4.0');
+  assert.equal(installer.parseCrewGraphVersion('crew-graph 0.3.2\n'), '0.3.2');
+  assert.equal(installer.parseCrewGraphVersion('crew-graph v0.4.0 (abc123)\n'), '0.4.0');
+  assert.equal(installer.compareSemver('0.3.9', '0.4.0'), -1);
+  assert.equal(installer.compareSemver('0.4.0', '0.4.0'), 0);
+  assert.equal(installer.compareSemver('0.5.0', '0.4.0'), 1);
+
+  const fakeBin = path.join(tmp, 'bin');
+  const fakeHome = path.join(tmp, 'home');
+  const crewDir = path.join(fakeHome, '.config', 'crew');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  fs.mkdirSync(fakeHome, { recursive: true });
+
+  // Fake outdated crew-graph (0.3.2 < 0.4.0)
+  makeFakeExecutable(fakeBin, 'crew-graph', '#!/bin/sh\necho "crew-graph 0.3.2"\n');
+  const soloEnv = {
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    CREW_CONFIG_DIR: crewDir,
+    PATH: fakeBin,
+  };
+
+  // 1. Offline --check detects installedVersion=0.3.2, outdated=true
+  const checkPlan = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    tools: ['crew-graph'],
+    includeDefaultDirs: false,
+    env: soloEnv,
+  });
+  assert.equal(checkPlan.outdatedCount, 1);
+  assert.equal(checkPlan.items[0].installed, true);
+  assert.equal(checkPlan.items[0].installedVersion, '0.3.2');
+  assert.equal(checkPlan.items[0].minVersion, '0.4.0');
+  assert.equal(checkPlan.items[0].outdated, true);
+  assert.equal(checkPlan.items[0].action, 'already-installed');
+
+  // 2. --upgrade switches solo installed crew-graph to action=upgrade (would-upgrade in dry-run)
+  const upgradePlan = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    managers: { cargo: '/usr/bin/cargo' },
+    tools: ['crew-graph'],
+    upgrade: true,
+    includeDefaultDirs: false,
+    env: soloEnv,
+  });
+  assert.equal(upgradePlan.items[0].action, 'upgrade');
+  assert.ok(upgradePlan.items[0].cargoFallback.args.includes('--force'));
+  const dryUpgrade = installer.executeInstallPlan(upgradePlan, { dryRun: true, env: soloEnv });
+  assert.equal(dryUpgrade.results[0].status, 'would-upgrade');
+  assert.equal(dryUpgrade.summary.wouldUpgrade, 1);
+
+  // 3. --enclave hard-blocks upgrade without network or spawn
+  const enclavePlan = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    managers: { cargo: '/usr/bin/cargo' },
+    tools: ['crew-graph'],
+    upgrade: true,
+    enclave: true,
+    includeDefaultDirs: false,
+    env: soloEnv,
+  });
+  assert.equal(enclavePlan.enclave, true);
+  assert.equal(enclavePlan.items[0].action, 'blocked-enclave');
+  assert.equal(enclavePlan.blockedEnclave, 1);
+  const enclaveReport = installer.executeInstallPlan(enclavePlan, {
+    dryRun: false,
+    env: soloEnv,
+    spawnFn: () => {
+      throw new Error('Must never spawn during --enclave');
+    },
+  });
+  assert.equal(enclaveReport.results[0].status, 'blocked-enclave');
+  assert.equal(enclaveReport.results[0].ok, false);
+
+  // 4. Under crew-flashmob ownership, outdated crew-graph points to `crew-flashmob graph upgrade`
+  fs.mkdirSync(crewDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(crewDir, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', binary: 'crew-graph' }) + '\n',
+    'utf8'
+  );
+  const ownedOutdated = installer.buildInstallPlan({
+    platform: 'darwin',
+    arch: 'arm64',
+    tools: ['crew-graph'],
+    includeDefaultDirs: false,
+    env: soloEnv,
+  });
+  assert.equal(ownedOutdated.items[0].action, 'delegated-to-owner');
+  assert.equal(ownedOutdated.items[0].outdated, true);
+  assert.equal(ownedOutdated.items[0].command, 'crew-flashmob graph upgrade');
+
+  // 5. CLI --tools crew-graph --upgrade --enclave fails closed with exit 1 and zero network
+  const cliEnclave = runCli(['--tools', 'crew-graph', '--upgrade', '--enclave', '--json'], soloEnv);
+  assert.equal(cliEnclave.status, 0, `owned-by-flashmob delegated-to-owner exits 0 cleanly: stderr=${cliEnclave.stderr}`);
+  fs.unlinkSync(path.join(crewDir, 'graph-owner.json'));
+  const cliSoloEnclave = runCli(['--tools', 'crew-graph', '--upgrade', '--enclave', '--json'], soloEnv);
+  assert.equal(cliSoloEnclave.status, 1, 'solo --upgrade --enclave must exit 1 fail-closed');
+  const parsedSoloEnclave = JSON.parse(cliSoloEnclave.stdout);
+  assert.equal(parsedSoloEnclave.results[0].status, 'blocked-enclave');
+  assert.equal(parsedSoloEnclave.results[0].outdated, true);
+});
+
 // ============================================================================
 // 5. Static security check on scripts/install-tools.js
 // ============================================================================

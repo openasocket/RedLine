@@ -104,18 +104,21 @@ test('standalone RedLine instructions enforce validate-environment-first lazy-lo
       `${label} graph-navigation pointer must stay lean (<= 400 bytes), found ${Buffer.byteLength(graphPointer, 'utf8')}`
     );
 
-    assert.match(graphPointer, /command -v crew-graph st/, `${label} must validate crew-graph and st binaries first`);
-    assert.match(graphPointer, /test -f \.crew\/graph\.json/, `${label} must check .crew/graph.json`);
-    assert.match(graphPointer, /--owner redline --respect-owner/, `${label} must pass --owner redline --respect-owner in solo mode`);
-    assert.match(graphPointer, /crew-flashmob/, `${label} must document CrewFlashMob ownership handoff`);
-    assert.match(graphPointer, /st graph stats/, `${label} must allow verified st graph stats check`);
+    assert.match(graphPointer, /command -v crew-graph/, `${label} must validate crew-graph binary first`);
+    assert.equal(
+      /command -v crew-graph[^\n]*test -f \.crew\/graph\.json/.test(graphPointer),
+      false,
+      `${label} must NOT gate crew-graph behind test -f .crew/graph.json skip-before-build`
+    );
+    assert.match(graphPointer, /CREW_GRAPH_NAVIGATION_MODE=disabled/, `${label} must honor CREW_GRAPH_NAVIGATION_MODE=disabled`);
+    assert.match(graphPointer, /\.crew\/graph\.json/, `${label} must reference .crew/graph.json bootstrap target`);
+    assert.match(graphPointer, /crew-flashmob graph build/, `${label} must bootstrap via crew-flashmob graph build when crew-flashmob owns graph-owner.json`);
+    assert.match(graphPointer, /graph-owner\.json/, `${label} must check graph-owner.json ownership`);
+    assert.match(graphPointer, /crew-graph build --json --owner redline --respect-owner/, `${label} must bootstrap solo via crew-graph build --json --owner redline --respect-owner`);
     assert.match(graphPointer, /graph-navigation\.md/, `${label} must reference graph-navigation.md`);
     assert.match(graphPointer, /\$CREW_GRAPH_NAVIGATION_PROMPT/, `${label} must support $CREW_GRAPH_NAVIGATION_PROMPT`);
-    assert.match(graphPointer, /executiveModel\.graphNavigationPromptPath/, `${label} must support executiveModel.graphNavigationPromptPath`);
-    assert.match(graphPointer, /\$CREW_CONFIG_DIR\/registry\.json/, `${label} must reference $CREW_CONFIG_DIR/registry.json`);
     assert.match(graphPointer, /non-code/i, `${label} must skip graph tools for non-code audits`);
-    assert.match(graphPointer, /unconfigured/i, `${label} must skip graph tools on unconfigured repos`);
-    assert.match(graphPointer, /else skip/i, `${label} must skip cleanly when inactive/unconfigured`);
+    assert.match(graphPointer, /GRAPH-ABSENT:\s*reason=/, `${label} must emit GRAPH-ABSENT: reason=<...> on code-repo skip/fail instead of silent fallback`);
 
     const slopLines = content
       .split('\n')

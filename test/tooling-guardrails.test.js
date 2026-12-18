@@ -235,6 +235,36 @@ test('primary skills/redline/SKILL.md and AGENTS.md include a compact (<= 480 B)
   }
 });
 
+test('primary skills/redline/SKILL.md and AGENTS.md Graph Nav gate bootstraps missing .crew/graph.json (no skip-before-build) and emits GRAPH-ABSENT', () => {
+  const MAX_GRAPH_NAV_BYTES = 400;
+  const agentsRaw = fs.readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8');
+  const skillRaw = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'redline', 'SKILL.md'), 'utf8');
+  const fmMatch = skillRaw.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/);
+  assert.ok(fmMatch, 'skills/redline/SKILL.md missing YAML frontmatter');
+  const skillBody = skillRaw.slice(fmMatch[0].length);
+  assert.equal(skillBody, agentsRaw, 'skills/redline/SKILL.md body must match AGENTS.md byte-for-byte');
+
+  for (const [label, content] of [
+    ['AGENTS.md', agentsRaw],
+    ['skills/redline/SKILL.md', skillBody],
+  ]) {
+    const graphLines = content.split('\n').filter((line) => /\*\*Graph Nav:\*\*/.test(line));
+    assert.equal(graphLines.length, 1, `${label} must have one compact Graph Nav bullet`);
+    const line = graphLines[0];
+    assert.ok(
+      Buffer.byteLength(line, 'utf8') <= MAX_GRAPH_NAV_BYTES,
+      `${label} Graph Nav bullet is ${Buffer.byteLength(line, 'utf8')} B (must be <= ${MAX_GRAPH_NAV_BYTES} B)`
+    );
+    assert.equal(/test -f \.crew\/graph\.json/.test(line), false, `${label} must not AND-gate crew-graph with test -f .crew/graph.json`);
+    assert.match(line, /CREW_GRAPH_NAVIGATION_MODE=disabled/, `${label} must skip when CREW_GRAPH_NAVIGATION_MODE=disabled`);
+    assert.match(line, /command -v crew-graph/, `${label} must probe command -v crew-graph first`);
+    assert.match(line, /\.crew\/graph\.json/, `${label} must bootstrap missing .crew/graph.json`);
+    assert.match(line, /crew-flashmob graph build/, `${label} must run crew-flashmob graph build under crew-flashmob ownership`);
+    assert.match(line, /crew-graph build --json --owner redline --respect-owner/, `${label} must bootstrap solo via crew-graph build`);
+    assert.match(line, /GRAPH-ABSENT:\s*reason=/, `${label} must emit GRAPH-ABSENT: reason=<...> on code-repo skip/fail`);
+  }
+});
+
 // ============================================================================
 // 3. Chromium Keychain/Password-Store & Subprocess Guardrails
 // ============================================================================
