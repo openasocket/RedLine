@@ -55,6 +55,10 @@ const {
   scrubValue,
 } = require('./datasets');
 const { HARVEST_PERMISSIVE_SPDX } = require('./spdx-compat');
+const {
+  capToonPayload,
+  parseOutputFormatFlag,
+} = require('./toon-format');
 
 const MAX_OUTPUT_BYTES = MAX_QUERY_OUTPUT_BYTES; // 8192 UTF-8 bytes
 const MAX_ATTRIBUTION_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -1992,6 +1996,83 @@ function formatCompactAttributionReport(report, maxBytes = MAX_OUTPUT_BYTES) {
   return { payload: bare, json: bareJson, bytes: Buffer.byteLength(bareJson, 'utf8') };
 }
 
+function buildToonAttributionPayload(report) {
+  const scrubbed = scrubValue(report || {});
+  scrubbed.framing = REQUIRED_FRAMING;
+
+  const normFontRow = (f) => ({
+    file: String((f && f.file) || ''),
+    status: String((f && f.status) || ''),
+    license: String((f && f.detectedLicense) || ''),
+    reason: String((f && f.reason) || ''),
+  });
+  const normModelRow = (m) => ({
+    file: String((m && m.file) || ''),
+    artifactType: String((m && m.artifactType) || ''),
+    status: String((m && m.status) || ''),
+    license: String((m && m.detectedLicense) || ''),
+    restrictions: Array.isArray(m && m.restrictions) ? m.restrictions.join('|') : '',
+    reason: String((m && m.reason) || ''),
+  });
+
+  const out = { ...scrubbed };
+  if (isPlainObject(scrubbed.drift)) {
+    out.drift = {
+      ...scrubbed.drift,
+      missingFromAttribution: Array.isArray(scrubbed.drift.missingFromAttribution)
+        ? scrubbed.drift.missingFromAttribution.map((d) => ({
+            name: String((d && d.name) || ''),
+            version: String((d && d.version) || ''),
+            expression: String((d && d.expression) || ''),
+            requiredLicenses: Array.isArray(d && d.requiredLicenses) ? d.requiredLicenses.join('|') : '',
+            source: String((d && d.source) || ''),
+          }))
+        : [],
+      staleAttributionEntries: Array.isArray(scrubbed.drift.staleAttributionEntries)
+        ? scrubbed.drift.staleAttributionEntries.map((s) => ({
+            name: String((s && s.name) || ''),
+            version: String((s && s.version) || ''),
+            license: String((s && s.license) || ''),
+            file: String((s && s.file) || ''),
+            line: Number((s && s.line) || 0),
+          }))
+        : [],
+    };
+  }
+  if (isPlainObject(scrubbed.fonts)) {
+    out.fonts = {
+      ...scrubbed.fonts,
+      blocked: Array.isArray(scrubbed.fonts.blocked) ? scrubbed.fonts.blocked.map(normFontRow) : [],
+      missingLicense: Array.isArray(scrubbed.fonts.missingLicense) ? scrubbed.fonts.missingLicense.map(normFontRow) : [],
+    };
+  }
+  if (isPlainObject(scrubbed.models)) {
+    out.models = {
+      ...scrubbed.models,
+      blocked: Array.isArray(scrubbed.models.blocked) ? scrubbed.models.blocked.map(normModelRow) : [],
+      reviewRequired: Array.isArray(scrubbed.models.reviewRequired) ? scrubbed.models.reviewRequired.map(normModelRow) : [],
+      missingLicense: Array.isArray(scrubbed.models.missingLicense) ? scrubbed.models.missingLicense.map(normModelRow) : [],
+    };
+  }
+  if (Array.isArray(scrubbed.findings)) {
+    out.findings = scrubbed.findings.map((f) => ({
+      severity: String((f && f.severity) || 'WARN'),
+      kind: String((f && f.kind) || ''),
+      target: String((f && (f.file || f.package)) || ''),
+      license: String((f && f.license) || ''),
+      message: String((f && f.message) || ''),
+    }));
+  }
+  return out;
+}
+
+function formatToonAttributionReport(report, maxBytes = MAX_OUTPUT_BYTES - 1) {
+  const budget = Math.max(64, Number(maxBytes) || (MAX_OUTPUT_BYTES - 1));
+  const payload = buildToonAttributionPayload(report);
+  const toon = capToonPayload(payload, budget);
+  return { payload, toon, bytes: Buffer.byteLength(toon, 'utf8') };
+}
+
 // ---------------------------------------------------------------------------
 // CLI Entrypoint
 // ---------------------------------------------------------------------------
@@ -2012,7 +2093,34 @@ function parseCliArgs(argv = []) {
     outPath: null,
     saveArtifact: false,
     json: false,
+    format: null,
     help: false,
+  };
+
+  let explicitFormat = null;
+  let sawJsonFlag = false;
+  let sawToonFlag = false;
+
+  const setFormat = (rawVal) => {
+    let fmt;
+    try {
+      fmt = parseOutputFormatFlag(rawVal);
+    } catch {
+      throw makeSafeError(
+        'CLI_INVALID_ARGS',
+        `Invalid --format "${scrubString(String(rawVal || ''), 32)}". Expected: json, toon`
+      );
+    }
+    if (
+      (explicitFormat && explicitFormat !== fmt) ||
+      (sawJsonFlag && fmt !== 'json') ||
+      (sawToonFlag && fmt !== 'toon')
+    ) {
+      throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot mix json and toon');
+    }
+    explicitFormat = fmt;
+    opts.format = fmt;
+    opts.json = fmt === 'json';
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -2020,7 +2128,24 @@ function parseCliArgs(argv = []) {
     if (a === '-h' || a === '--help') {
       opts.help = true;
     } else if (a === '--json') {
+      if (sawToonFlag || (explicitFormat && explicitFormat !== 'json')) {
+        throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot combine --json with --toon or --format toon');
+      }
+      sawJsonFlag = true;
+      opts.format = 'json';
       opts.json = true;
+    } else if (a === '--toon') {
+      if (sawJsonFlag || (explicitFormat && explicitFormat !== 'toon')) {
+        throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot combine --toon with --json or --format json');
+      }
+      sawToonFlag = true;
+      opts.format = 'toon';
+      opts.json = false;
+    } else if (a === '--format') {
+      setFormat(requireFlagValue(argv, i, '--format'));
+      i += 1;
+    } else if (a.startsWith('--format=')) {
+      setFormat(a.slice('--format='.length));
     } else if (a === '--include-tests') {
       opts.includeTests = true;
     } else if (a === '--save-artifact') {
@@ -2068,6 +2193,8 @@ function printUsage() {
     '  --save-artifact                   Write full JSON report to .local/redline-audit/',
     '  --out <path>                      Write full JSON report to an explicit path (symlink-safe)',
     '  --json                            Emit compact JSON strictly capped <= 8 KiB',
+    '  --format <json|toon>              Emit structured stdout receipt (json or TOON, strictly capped <= 8 KiB)',
+    '  --toon                            Shorthand for --format toon',
     '  -h, --help                        Show this help text',
   ].join('\n'));
 }
@@ -2087,7 +2214,7 @@ function main(argv = process.argv.slice(2)) {
   }
 
   // Reserve 1 byte for console.log trailing newline so stdout stays strictly <= 8192 bytes.
-  const cliMaxBytes = opts.json ? MAX_OUTPUT_BYTES - 1 : MAX_OUTPUT_BYTES;
+  const cliMaxBytes = (opts.format === 'json' || opts.format === 'toon') ? MAX_OUTPUT_BYTES - 1 : MAX_OUTPUT_BYTES;
 
   try {
     const report = auditAttributions({
@@ -2098,7 +2225,10 @@ function main(argv = process.argv.slice(2)) {
       saveArtifact: opts.saveArtifact,
     });
 
-    if (opts.json) {
+    if (opts.format === 'toon') {
+      const toonOut = formatToonAttributionReport(report, cliMaxBytes);
+      console.log(toonOut.toon);
+    } else if (opts.json || opts.format === 'json') {
       const compact = formatCompactAttributionReport(report, cliMaxBytes);
       console.log(compact.json);
     } else {
@@ -2121,17 +2251,18 @@ function main(argv = process.argv.slice(2)) {
   } catch (err) {
     const code = (err && err.code) || 'ATTRIBUTION_AUDIT_ERROR';
     const cleanMsg = scrubString((err && err.message) || String(err), 200);
-    if (opts.json) {
-      const errOut = formatCompactAttributionReport(
-        {
-          ok: false,
-          framing: REQUIRED_FRAMING,
-          gate: 'FAIL',
-          errorCode: code,
-          error: cleanMsg,
-        },
-        cliMaxBytes
-      );
+    const errPayload = {
+      ok: false,
+      framing: REQUIRED_FRAMING,
+      gate: 'FAIL',
+      errorCode: code,
+      error: cleanMsg,
+    };
+    if (opts.format === 'toon') {
+      const errOut = formatToonAttributionReport(errPayload, cliMaxBytes);
+      console.log(errOut.toon);
+    } else if (opts.json || opts.format === 'json') {
+      const errOut = formatCompactAttributionReport(errPayload, cliMaxBytes);
       console.log(errOut.json);
     } else {
       console.error(`[redline-attribution-audit] ${code}: ${cleanMsg}`);
@@ -2165,5 +2296,7 @@ module.exports = {
   scanBundledFontsAndModels,
   auditAttributions,
   formatCompactAttributionReport,
+  buildToonAttributionPayload,
+  formatToonAttributionReport,
   parseCliArgs,
 };

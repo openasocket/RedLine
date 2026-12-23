@@ -55,6 +55,10 @@ const {
   scrubString,
   scrubValue,
 } = require('./datasets');
+const {
+  capToonPayload,
+  parseOutputFormatFlag,
+} = require('./toon-format');
 
 const MAX_OUTPUT_BYTES = MAX_QUERY_OUTPUT_BYTES; // 8192 UTF-8 bytes
 const MAX_SCAN_FILES = 2500;
@@ -2912,6 +2916,44 @@ function formatCompactPrivacyReport(report, maxBytes = MAX_OUTPUT_BYTES) {
   return { payload: bare, json: bareJson, bytes: Buffer.byteLength(bareJson, 'utf8') };
 }
 
+function buildToonPrivacyPayload(report) {
+  const scrubbed = scrubValue(report || {});
+  scrubbed.framing = REQUIRED_FRAMING;
+  const out = { ...scrubbed };
+
+  if (isPlainObject(scrubbed.consentAndCookies)) {
+    out.consentAndCookies = {
+      ...scrubbed.consentAndCookies,
+      insecureCookies: Array.isArray(scrubbed.consentAndCookies.insecureCookies)
+        ? scrubbed.consentAndCookies.insecureCookies.map((c) => ({
+            cookieName: String((c && c.cookieName) || ''),
+            location: String((c && c.location) || ''),
+            missingFlags: Array.isArray(c && c.missingFlags) ? c.missingFlags.join('|') : '',
+            explicitInsecureFlags: Array.isArray(c && c.explicitInsecureFlags) ? c.explicitInsecureFlags.join('|') : '',
+            sameSiteNoneWithoutSecure: Boolean(c && c.sameSiteNoneWithoutSecure),
+          }))
+        : [],
+    };
+  }
+  if (Array.isArray(scrubbed.findings)) {
+    out.findings = scrubbed.findings.map((f) => ({
+      severity: String((f && f.severity) || 'WARN'),
+      kind: String((f && f.kind) || ''),
+      domain: String((f && f.domain) || ''),
+      location: String((f && f.location) || ''),
+      message: String((f && f.message) || ''),
+    }));
+  }
+  return out;
+}
+
+function formatToonPrivacyReport(report, maxBytes = MAX_OUTPUT_BYTES - 1) {
+  const budget = Math.max(64, Number(maxBytes) || (MAX_OUTPUT_BYTES - 1));
+  const payload = buildToonPrivacyPayload(report);
+  const toon = capToonPayload(payload, budget);
+  return { payload, toon, bytes: Buffer.byteLength(toon, 'utf8') };
+}
+
 // ---------------------------------------------------------------------------
 // CLI Entrypoint
 // ---------------------------------------------------------------------------
@@ -2931,7 +2973,34 @@ function parseCliArgs(argv = []) {
     outPath: null,
     saveArtifact: false,
     json: false,
+    format: null,
     help: false,
+  };
+
+  let explicitFormat = null;
+  let sawJsonFlag = false;
+  let sawToonFlag = false;
+
+  const setFormat = (rawVal) => {
+    let fmt;
+    try {
+      fmt = parseOutputFormatFlag(rawVal);
+    } catch {
+      throw makeSafeError(
+        'CLI_INVALID_ARGS',
+        `Invalid --format "${scrubString(String(rawVal || ''), 32)}". Expected: json, toon`
+      );
+    }
+    if (
+      (explicitFormat && explicitFormat !== fmt) ||
+      (sawJsonFlag && fmt !== 'json') ||
+      (sawToonFlag && fmt !== 'toon')
+    ) {
+      throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot mix json and toon');
+    }
+    explicitFormat = fmt;
+    opts.format = fmt;
+    opts.json = fmt === 'json';
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -2939,7 +3008,24 @@ function parseCliArgs(argv = []) {
     if (a === '-h' || a === '--help') {
       opts.help = true;
     } else if (a === '--json') {
+      if (sawToonFlag || (explicitFormat && explicitFormat !== 'json')) {
+        throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot combine --json with --toon or --format toon');
+      }
+      sawJsonFlag = true;
+      opts.format = 'json';
       opts.json = true;
+    } else if (a === '--toon') {
+      if (sawJsonFlag || (explicitFormat && explicitFormat !== 'toon')) {
+        throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot combine --toon with --json or --format json');
+      }
+      sawToonFlag = true;
+      opts.format = 'toon';
+      opts.json = false;
+    } else if (a === '--format') {
+      setFormat(requireFlagValue(argv, i, '--format'));
+      i += 1;
+    } else if (a.startsWith('--format=')) {
+      setFormat(a.slice('--format='.length));
     } else if (a === '--include-tests') {
       opts.includeTests = true;
     } else if (a === '--save-artifact') {
@@ -2979,6 +3065,8 @@ function printUsage() {
     '  --save-artifact      Write full JSON report to .local/redline-audit/',
     '  --out <path>         Write full JSON report to an explicit path (symlink-safe)',
     '  --json               Emit compact JSON strictly capped <= 8 KiB',
+    '  --format <json|toon> Emit structured stdout receipt (json or TOON, strictly capped <= 8 KiB)',
+    '  --toon               Shorthand for --format toon',
     '  -h, --help           Show this help text',
   ].join('\n'));
 }
@@ -2997,7 +3085,7 @@ function main(argv = process.argv.slice(2)) {
     process.exit(0);
   }
 
-  const cliMaxBytes = opts.json ? MAX_OUTPUT_BYTES - 1 : MAX_OUTPUT_BYTES;
+  const cliMaxBytes = (opts.format === 'json' || opts.format === 'toon') ? MAX_OUTPUT_BYTES - 1 : MAX_OUTPUT_BYTES;
 
   try {
     const report = auditPrivacyControls({
@@ -3007,7 +3095,10 @@ function main(argv = process.argv.slice(2)) {
       saveArtifact: opts.saveArtifact,
     });
 
-    if (opts.json) {
+    if (opts.format === 'toon') {
+      const toonOut = formatToonPrivacyReport(report, cliMaxBytes);
+      console.log(toonOut.toon);
+    } else if (opts.json || opts.format === 'json') {
       const compact = formatCompactPrivacyReport(report, cliMaxBytes);
       console.log(compact.json);
     } else {
@@ -3027,17 +3118,18 @@ function main(argv = process.argv.slice(2)) {
   } catch (err) {
     const code = (err && err.code) || 'PRIVACY_CONTROLS_ERROR';
     const cleanMsg = scrubString((err && err.message) || String(err), 200);
-    if (opts.json) {
-      const errOut = formatCompactPrivacyReport(
-        {
-          ok: false,
-          framing: REQUIRED_FRAMING,
-          gate: 'FAIL',
-          errorCode: code,
-          error: cleanMsg,
-        },
-        cliMaxBytes
-      );
+    const errPayload = {
+      ok: false,
+      framing: REQUIRED_FRAMING,
+      gate: 'FAIL',
+      errorCode: code,
+      error: cleanMsg,
+    };
+    if (opts.format === 'toon') {
+      const errOut = formatToonPrivacyReport(errPayload, cliMaxBytes);
+      console.log(errOut.toon);
+    } else if (opts.json || opts.format === 'json') {
+      const errOut = formatCompactPrivacyReport(errPayload, cliMaxBytes);
       console.log(errOut.json);
     } else {
       console.error(`[redline-privacy-controls] ${code}: ${cleanMsg}`);
@@ -3071,5 +3163,7 @@ module.exports = {
   auditRetentionParity,
   auditPrivacyControls,
   formatCompactPrivacyReport,
+  buildToonPrivacyPayload,
+  formatToonPrivacyReport,
   parseCliArgs,
 };

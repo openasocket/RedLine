@@ -74,6 +74,10 @@ const {
   lookupClearlyDefined,
   lookupOsvAdvisories,
 } = require('./external-adapters');
+const {
+  capToonPayload,
+  parseOutputFormatFlag,
+} = require('./toon-format');
 
 const MAX_OUTPUT_BYTES = Math.min(SPDX_MAX_OUTPUT_BYTES, MAX_QUERY_OUTPUT_BYTES, 8192);
 const MAX_DRIFT_SCAN_FILES = 2000;
@@ -2605,6 +2609,39 @@ function formatCompactLegalAuditReport(report, maxBytes = MAX_OUTPUT_BYTES) {
   return { payload: bare, json: bareJson, bytes: Buffer.byteLength(bareJson, 'utf8') };
 }
 
+function buildToonLegalAuditPayload(report) {
+  const baseView = buildCompactBaseView(report || {});
+  const scrubbed = scrubValue(baseView);
+  scrubbed.framing = REQUIRED_FRAMING;
+  scrubbed.deltas = Array.isArray(scrubbed.deltas)
+    ? scrubbed.deltas.map((d) => ({
+        severity: String((d && d.severity) || 'WARN'),
+        gate: String((d && d.gate) || 'policyMatchesCode'),
+        kind: String((d && d.kind) || 'compliance-delta'),
+        location: String((d && d.location) || 'codebase'),
+        signal: String((d && (d.signal || d.domain || d.category)) || ''),
+        rubricIds: Array.isArray(d && d.rubricIds) ? d.rubricIds.join('|') : '',
+        message: String((d && d.message) || ''),
+      }))
+    : [];
+  scrubbed.rubricControls = Array.isArray(scrubbed.rubricControls)
+    ? scrubbed.rubricControls.map((r) => ({
+        id: String((r && r.id) || ''),
+        domain: String((r && r.domain) || ''),
+        severity: String((r && r.severity) || ''),
+        title: String((r && r.title) || ''),
+      }))
+    : [];
+  return scrubbed;
+}
+
+function formatToonLegalAuditReport(report, maxBytes = MAX_OUTPUT_BYTES - 1) {
+  const budget = Math.max(64, Number(maxBytes) || (MAX_OUTPUT_BYTES - 1));
+  const payload = buildToonLegalAuditPayload(report);
+  const toon = capToonPayload(payload, budget);
+  return { payload, toon, bytes: Buffer.byteLength(toon, 'utf8') };
+}
+
 function buildScannerCompatibleReports(fullReport) {
   const deltas = Array.isArray(fullReport.deltas) ? fullReport.deltas : [];
   const gates = fullReport.gates || {};
@@ -2756,7 +2793,39 @@ function parseCliArgs(argv = []) {
     help: false,
   };
 
-  const allowedFormats = new Set(['json', 'digest', 'review']);
+  const extraFormats = new Set(['digest', 'review']);
+  let explicitFormat = null;
+  let sawJsonFlag = false;
+  let sawToonFlag = false;
+
+  const setFormat = (rawVal) => {
+    const lower = String(rawVal || '').trim().toLowerCase();
+    let fmt;
+    if (extraFormats.has(lower)) {
+      fmt = lower;
+    } else {
+      try {
+        fmt = parseOutputFormatFlag(lower);
+      } catch {
+        throw makeSafeError(
+          'CLI_INVALID_ARGS',
+          `Invalid --format "${scrubString(lower, 32)}". Expected: json, toon, digest, review`
+        );
+      }
+    }
+    if (
+      (explicitFormat && explicitFormat !== fmt) ||
+      (sawJsonFlag && fmt !== 'json') ||
+      (sawToonFlag && fmt !== 'toon')
+    ) {
+      throw makeSafeError(
+        'CLI_INVALID_ARGS',
+        `Conflicting output format flags: cannot combine ${sawJsonFlag ? '--json' : (sawToonFlag ? '--toon' : `--format ${explicitFormat}`)} with --format ${fmt}`
+      );
+    }
+    explicitFormat = fmt;
+    opts.format = fmt;
+  };
 
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -2771,7 +2840,17 @@ function parseCliArgs(argv = []) {
     } else if (a === '--save-artifact') {
       opts.saveArtifact = true;
     } else if (a === '--json') {
+      if (sawToonFlag || (explicitFormat && explicitFormat !== 'json')) {
+        throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot combine --json with --toon or non-json --format');
+      }
+      sawJsonFlag = true;
       opts.format = 'json';
+    } else if (a === '--toon') {
+      if (sawJsonFlag || (explicitFormat && explicitFormat !== 'toon')) {
+        throw makeSafeError('CLI_INVALID_ARGS', 'Conflicting output format flags: cannot combine --toon with --json or non-toon --format');
+      }
+      sawToonFlag = true;
+      opts.format = 'toon';
     } else if (a === '--no-foundry') {
       opts.useFoundry = false;
     } else if (a === '--no-external') {
@@ -2805,18 +2884,10 @@ function parseCliArgs(argv = []) {
       if (!val) throw makeSafeError('CLI_INVALID_ARGS', 'Missing value for --generate-attributions');
       opts.generateAttributionsPath = val;
     } else if (a === '--format') {
-      const val = requireFlagValue(argv, i, '--format').toLowerCase();
-      if (!allowedFormats.has(val)) {
-        throw makeSafeError('CLI_INVALID_ARGS', `Invalid --format "${scrubString(val, 32)}". Expected: json, digest, review`);
-      }
-      opts.format = val;
+      setFormat(requireFlagValue(argv, i, '--format'));
       i += 1;
     } else if (a.startsWith('--format=')) {
-      const val = a.slice('--format='.length).trim().toLowerCase();
-      if (!allowedFormats.has(val)) {
-        throw makeSafeError('CLI_INVALID_ARGS', `Invalid --format "${scrubString(val, 32)}". Expected: json, digest, review`);
-      }
-      opts.format = val;
+      setFormat(a.slice('--format='.length));
     } else {
       throw makeSafeError('CLI_INVALID_ARGS', `Unknown option: ${scrubString(a, 64)}`);
     }
@@ -2841,7 +2912,8 @@ function printUsage() {
     '  --out <path>                      Write full scrubbed JSON report atomically (symlink-safe)',
     '  --save-artifact                   Write full report & raw SBOM to .local/redline-audit/',
     '  --generate-attributions <path>    Write sorted THIRD_PARTY_LICENSES draft atomically (symlink-safe)',
-    '  --format <json|digest|review>     Output format (default: json, strictly capped <= 8 KiB)',
+    '  --format <json|toon|digest|review> Output format (default: json, strictly capped <= 8 KiB)',
+    '  --toon                            Shorthand for --format toon (encode-only tabular stdout <= 8 KiB)',
     '  --no-foundry                      Skip optional Crew Foundry spdx_compat_solver WASM CLI',
     '  --no-external                     Skip optional external SBOM binaries (syft/cargo-deny/reuse/trivy)',
     '  -h, --help                        Show this help text',
@@ -2892,6 +2964,9 @@ async function main(argv = process.argv.slice(2)) {
         maxBytes: cliMaxBytes,
       });
       console.log(review.text);
+    } else if (opts.format === 'toon') {
+      const toonOut = formatToonLegalAuditReport(fullReport, cliMaxBytes);
+      console.log(toonOut.toon);
     } else {
       const compact = formatCompactLegalAuditReport(fullReport, cliMaxBytes);
       console.log(compact.json);
@@ -2899,27 +2974,28 @@ async function main(argv = process.argv.slice(2)) {
   } catch (err) {
     const code = (err && err.code) || 'LEGAL_AUDIT_ERROR';
     const cleanMsg = scrubString((err && err.message) || String(err), 200);
+    const errPayload = {
+      ok: false,
+      framing: REQUIRED_FRAMING,
+      verdict: 'BLOCK',
+      risk: 'CRITICAL',
+      gates: {
+        policyMatchesCode: 'FAIL',
+        licenseClean: 'FAIL',
+        regulatoryReady: 'FAIL',
+      },
+      deltas: [],
+      truncated: false,
+      artifactPath: null,
+      errorCode: code,
+      error: cleanMsg,
+    };
     if (opts.format === 'json') {
-      const errOut = formatCompactLegalAuditReport(
-        {
-          ok: false,
-          framing: REQUIRED_FRAMING,
-          verdict: 'BLOCK',
-          risk: 'CRITICAL',
-          gates: {
-            policyMatchesCode: 'FAIL',
-            licenseClean: 'FAIL',
-            regulatoryReady: 'FAIL',
-          },
-          deltas: [],
-          truncated: false,
-          artifactPath: null,
-          errorCode: code,
-          error: cleanMsg,
-        },
-        cliMaxBytes
-      );
+      const errOut = formatCompactLegalAuditReport(errPayload, cliMaxBytes);
       console.log(errOut.json);
+    } else if (opts.format === 'toon') {
+      const errOut = formatToonLegalAuditReport(errPayload, cliMaxBytes);
+      console.log(errOut.toon);
     } else {
       console.error(`[redline-legal-audit] ${code}: ${cleanMsg}`);
     }
@@ -2953,6 +3029,8 @@ module.exports = {
   runLegalAuditOnline,
   writeLegalAuditArtifact,
   formatCompactLegalAuditReport,
+  buildToonLegalAuditPayload,
+  formatToonLegalAuditReport,
   formatLegalAuditDigest,
   formatLegalAuditReview,
   parseCliArgs,
