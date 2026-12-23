@@ -27,6 +27,7 @@ const path = require('path');
 const {
   DEFAULT_MAX_BYTES,
   isPlainObject,
+  assertRealOrMissingNoSymlink,
   readJsonObjectSafe,
 } = require('../lib/fs-safe');
 
@@ -642,6 +643,43 @@ function getSiblingStoreFiles(selfId = 'redline', env = process.env) {
   return siblings;
 }
 
+function safeSubdirExists(rootDir, segments) {
+  try {
+    const target = path.join(rootDir, ...segments);
+    const st = assertRealOrMissingNoSymlink(target, `Claude plugin path (${segments.join('/')})`);
+    return Boolean(st && st.isDirectory());
+  } catch {
+    return false;
+  }
+}
+
+function resolveClaudeRootsReadOnly(env = process.env, home = getHomeDir(env)) {
+  const defaultRoot = path.join(path.resolve(home), '.claude');
+  const raw =
+    env && typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()
+      ? path.resolve(env.CLAUDE_CONFIG_DIR.trim())
+      : defaultRoot;
+  const candidates = raw === defaultRoot ? [defaultRoot] : [raw, defaultRoot];
+  const safeRoots = [];
+  for (const root of candidates) {
+    try {
+      const st = assertRealOrMissingNoSymlink(root, 'Claude config root');
+      if (st && st.isDirectory()) {
+        safeRoots.push(root);
+      }
+    } catch {
+      // Fail closed on symlinked or invalid Claude config root
+    }
+  }
+  return {
+    primaryRoot: raw,
+    defaultRoot,
+    safeRoots,
+    hasPrimary: safeRoots.includes(raw),
+    hasFallback: raw !== defaultRoot && safeRoots.includes(defaultRoot),
+  };
+}
+
 function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = process.env) {
   const normalizedSelf = String(selfId || 'redline').toLowerCase().trim();
   const registry = loadRegisteredPersonas(env);
@@ -662,7 +700,8 @@ function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = proce
   }
 
   const home = getHomeDir(env);
-  const claudeRoot = (env && env.CLAUDE_CONFIG_DIR) || path.join(home, '.claude');
+  const claudeRoots = resolveClaudeRootsReadOnly(env, home);
+  const claudeRoot = claudeRoots.primaryRoot;
   const codexRoot = (env && env.CODEX_HOME) || path.join(home, '.codex');
   const copilotRoot = path.join(home, '.copilot');
   const grokRoot = path.join(home, '.grok');
@@ -691,7 +730,7 @@ function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = proce
   const activeHarness = detectHarness(env);
   const explicitOverride = Boolean(env && env.CREW_HARNESS && String(env.CREW_HARNESS).trim());
   const harnessRootFor = {
-    claude: claudeRoot,
+    claude: claudeRoots.safeRoots[0] || claudeRoot,
     codex: codexRoot,
     copilot: copilotRoot,
     grok: grokRoot,
@@ -710,18 +749,34 @@ function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = proce
   const shouldScan = (h) => !scopedHarness || scopedHarness === h;
 
   let claudeEnabled = null;
+  let fallbackClaudeEnabled = null;
   if (shouldScan('claude')) {
-    const claudeSettingsPath = path.join(claudeRoot, 'settings.json');
-    try {
-      const parsed = readJsonObjectSafe(claudeSettingsPath, {
-        maxBytes: DEFAULT_MAX_BYTES,
-        allowMissing: true,
-        label: claudeSettingsPath,
-      });
-      if (parsed && isPlainObject(parsed.enabledPlugins)) {
-        claudeEnabled = parsed.enabledPlugins;
-      }
-    } catch { /* ignore unreadable, symlinked, oversized, or non-object settings */ }
+    if (claudeRoots.hasPrimary) {
+      const claudeSettingsPath = path.join(claudeRoots.primaryRoot, 'settings.json');
+      try {
+        const parsed = readJsonObjectSafe(claudeSettingsPath, {
+          maxBytes: DEFAULT_MAX_BYTES,
+          allowMissing: true,
+          label: claudeSettingsPath,
+        });
+        if (parsed && isPlainObject(parsed.enabledPlugins)) {
+          claudeEnabled = parsed.enabledPlugins;
+        }
+      } catch { /* ignore unreadable, symlinked, oversized, or non-object settings */ }
+    }
+    if (claudeRoots.hasFallback) {
+      const fallbackSettingsPath = path.join(claudeRoots.defaultRoot, 'settings.json');
+      try {
+        const parsed = readJsonObjectSafe(fallbackSettingsPath, {
+          maxBytes: DEFAULT_MAX_BYTES,
+          allowMissing: true,
+          label: fallbackSettingsPath,
+        });
+        if (parsed && isPlainObject(parsed.enabledPlugins)) {
+          fallbackClaudeEnabled = parsed.enabledPlugins;
+        }
+      } catch { /* ignore unreadable, symlinked, oversized, or non-object fallback settings */ }
+    }
   }
 
   let grokEntries = null;
@@ -739,15 +794,30 @@ function detectCrewEnsemble(selfId = 'redline', cwd = process.cwd(), env = proce
     if (detected.has(id)) continue;
 
     if (shouldScan('claude')) {
-      if (claudeEnabled && claudeEnabled[`${id}@${id}`] === true) {
+      const explicitPrimary = claudeEnabled ? claudeEnabled[`${id}@${id}`] : undefined;
+      if (explicitPrimary === false) {
+        // Respect explicit disable in the active CLAUDE_CONFIG_DIR profile
+      } else if (explicitPrimary === true) {
         detected.add(id);
         continue;
-      }
-      if (
-        fs.existsSync(path.join(claudeRoot, 'plugins', 'marketplaces', id)) ||
-        fs.existsSync(path.join(claudeRoot, 'plugins', 'cache', id))
+      } else if (
+        claudeRoots.hasPrimary &&
+        (safeSubdirExists(claudeRoots.primaryRoot, ['plugins', 'marketplaces', id]) ||
+          safeSubdirExists(claudeRoots.primaryRoot, ['plugins', 'cache', id]))
       ) {
-        if (!claudeEnabled || claudeEnabled[`${id}@${id}`] !== false) {
+        detected.add(id);
+        continue;
+      } else if (claudeRoots.hasFallback) {
+        const explicitFallback = fallbackClaudeEnabled ? fallbackClaudeEnabled[`${id}@${id}`] : undefined;
+        if (explicitFallback === true) {
+          detected.add(id);
+          continue;
+        }
+        if (
+          explicitFallback !== false &&
+          (safeSubdirExists(claudeRoots.defaultRoot, ['plugins', 'marketplaces', id]) ||
+            safeSubdirExists(claudeRoots.defaultRoot, ['plugins', 'cache', id]))
+        ) {
           detected.add(id);
           continue;
         }
@@ -895,6 +965,7 @@ module.exports = {
   getDynamicPeerOrder,
   getDynamicStoreFiles,
   getSiblingStoreFiles,
+  resolveClaudeRootsReadOnly,
   detectCrewEnsemble,
   formatEnsembleRules,
 };

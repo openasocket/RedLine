@@ -8,6 +8,7 @@ const { createHash } = require('crypto');
 const {
   DEFAULT_MAX_BYTES,
   isPlainObject,
+  assertRealOrMissingNoSymlink,
   readRegularFileSafe,
   atomicWriteFileSafe,
 } = require('../lib/fs-safe');
@@ -51,7 +52,30 @@ function crewConfigDir(env = process.env) {
 }
 
 function claudeDir(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || path.join(homeDir(env), '.claude');
+  const safe = env || process.env;
+  if (typeof safe.CLAUDE_CONFIG_DIR === 'string' && safe.CLAUDE_CONFIG_DIR.trim()) {
+    return path.resolve(safe.CLAUDE_CONFIG_DIR.trim());
+  }
+  return path.join(homeDir(safe), '.claude');
+}
+
+// Resolve Claude config roots in precedence order: explicit CLAUDE_CONFIG_DIR first,
+// followed by safe read-only fallback to ~/.claude (failing closed on symlinks).
+function resolveClaudeConfigDirsReadOnly(env = process.env) {
+  const safe = env || process.env;
+  const primary = claudeDir(safe);
+  const fallback = path.join(path.resolve(homeDir(safe)), '.claude');
+  const candidates = primary === fallback ? [primary] : [primary, fallback];
+  const out = [];
+  for (const dir of candidates) {
+    try {
+      const st = assertRealOrMissingNoSymlink(dir, 'Claude config root');
+      if (st && st.isDirectory()) out.push(dir);
+    } catch {
+      // Fail closed on symlinked or invalid Claude config root
+    }
+  }
+  return out;
 }
 
 function telemetryDir(env = process.env) {
@@ -328,6 +352,7 @@ module.exports = {
   configBase,
   crewConfigDir,
   claudeDir,
+  resolveClaudeConfigDirsReadOnly,
   telemetryDir,
   defaultLevel,
   defaultPersona,

@@ -14,23 +14,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  hygiene:
+    name: Installer Smoke & Tarball Hygiene (Node 24 LTS)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: ['18', '20', '22']
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
-
-      - name: Run zero-dependency test suite
-        run: npm test
+          node-version: '24'
 
       - name: Verify dry-run installer smoke check
         run: node scripts/install-all.js --dry-run --json --no-pull > /dev/null
@@ -87,3 +84,28 @@ jobs:
             }
             console.log(`npm pack hygiene OK (${files.length} files).`);
           '
+
+  test:
+    name: Test (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['20', '22', '24']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Run zero-dependency test suite
+        run: npm test
+
+      - name: Verify dry-run installer smoke check
+        run: node scripts/install-all.js --dry-run --json --no-pull > /dev/null

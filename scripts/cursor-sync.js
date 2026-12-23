@@ -158,11 +158,12 @@ function mergeCursorHooksJson(existing, pluginId, pluginDir) {
   return base;
 }
 
-function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home, dryRun = false, syncItems = [] }) {
+function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home, dryRun = false, noHooks = false, syncItems = [] }) {
   const resolvedHome = home || (env && (env.HOME || env.USERPROFILE)) || os.homedir();
   const cursorRoot = resolveCursorRoot(resolvedHome, env);
   const binPath = findCursorBinary(env);
   const hasDir = fs.existsSync(cursorRoot);
+  const skipHooks = Boolean(noHooks) || String((env && env.CREW_MANAGED_INSTALL) || '').trim() === '1';
 
   if (!binPath && !hasDir) {
     return {
@@ -202,11 +203,14 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
   assertRealOrMissingNoSymlink(pluginDest, 'cursor plugin dir');
 
   // Validate hooks.json before mutating plugin directories so corrupt JSON fails closed cleanly.
-  const existingHooks = readJsonObjectSafe(hooksFile, {
-    allowMissing: true,
-    label: 'cursor hooks.json',
-  });
-  const mergedHooks = mergeCursorHooksJson(existingHooks || {}, pluginId, pluginDest);
+  let mergedHooks = null;
+  if (!skipHooks) {
+    const existingHooks = readJsonObjectSafe(hooksFile, {
+      allowMissing: true,
+      label: 'cursor hooks.json',
+    });
+    mergedHooks = mergeCursorHooksJson(existingHooks || {}, pluginId, pluginDest);
+  }
 
   fs.mkdirSync(cursorRoot, { recursive: true });
   fs.mkdirSync(pluginsDir, { recursive: true });
@@ -284,10 +288,12 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
   }
 
   // Idempotently merge Cursor hooks into ~/.cursor/hooks.json (preserving sibling personas & user hooks)
-  atomicWriteFileSafe(hooksFile, JSON.stringify(mergedHooks, null, 2) + '\n', {
-    mode: 0o600,
-    label: 'cursor hooks.json',
-  });
+  if (!skipHooks && mergedHooks) {
+    atomicWriteFileSafe(hooksFile, JSON.stringify(mergedHooks, null, 2) + '\n', {
+      mode: 0o600,
+      label: 'cursor hooks.json',
+    });
+  }
 
   return {
     harness: 'Cursor',
